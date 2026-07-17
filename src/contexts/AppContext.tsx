@@ -823,11 +823,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...apt,
           id: `${apt.id}::${nextDate}`,
           date: nextDate,
+          // Cada ocorrencia futura exige confirmacao propria: confirmar a
+          // ocorrencia de hoje nao pode "adiantar" a da proxima semana.
           status:
-            nextDate >= PENDING_STATUS_START_DATE &&
-            (apt.status === "pendente" || apt.status === "agendado")
-              ? "pendente"
-              : apt.status,
+            nextDate >= PENDING_STATUS_START_DATE ? "pendente" : apt.status,
           is_virtual: true,
           recurrence_source_id: apt.id,
           is_fixed: true,

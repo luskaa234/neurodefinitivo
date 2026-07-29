@@ -39,6 +39,7 @@ export interface User {
   is_active: boolean;
   phone?: string;
   responsavel?: string;
+  valor_mensal?: number | null;
 }
 
 /* 🔥 STATUS REAL DO BANCO */
@@ -485,6 +486,58 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const getDoctorName = (doctorId?: string | null) =>
     doctorId ? getUserById(doctorId)?.name || "Médico" : "Médico";
+
+  const getAppointmentFinancialStatus = (
+    status?: AppointmentStatus | string | null
+  ): FinancialRecord["status"] => {
+    if (status === "cancelado") return "cancelado";
+    if (status === "realizado" || status === "confirmado") return "pago";
+    return "pendente";
+  };
+
+  const buildAppointmentFinancialPayload = async (
+    appointment: Partial<Appointment> & { id: string }
+  ): Promise<Omit<FinancialRecord, "id" | "created_at">> => {
+    const patient = getUserById(appointment.patient_id);
+    const patientName = patient?.name || "Paciente";
+    const { data: patientRow } = appointment.patient_id
+      ? await supabase
+          .from("patients")
+          .select("responsavel")
+          .eq("user_id", appointment.patient_id)
+          .maybeSingle()
+      : { data: null as any };
+    const responsibleName =
+      patientRow?.responsavel || patient?.responsavel || "";
+    const subjectLabel = appointment.is_professional_meeting
+      ? "Reuniao com responsavel"
+      : "Consulta";
+    const responsibleLabel = responsibleName
+      ? ` | Responsavel: ${responsibleName}`
+      : "";
+
+    return {
+      type: "receita",
+      amount: Number(appointment.price) || 0,
+      description: `${subjectLabel}: ${
+        appointment.type || "Atendimento"
+      } | Paciente: ${patientName}${responsibleLabel}`,
+      category: "Consulta",
+      date: appointment.date || new Date().toISOString().slice(0, 10),
+      appointment_id: appointment.id,
+      status: getAppointmentFinancialStatus(appointment.status),
+    };
+  };
+
+  const applyFinancialRows = useCallback((rows?: FinancialRecord | FinancialRecord[] | null) => {
+    const list = (Array.isArray(rows) ? rows : rows ? [rows] : []).filter(Boolean);
+    if (!list.length) return;
+
+    setFinancialRecords((prev) => {
+      const changedIds = new Set(list.map((row) => row.id));
+      return [...list, ...prev.filter((row) => !changedIds.has(row.id))];
+    });
+  }, []);
 
   const getPatientDailySummary = (
     patientId: string,
@@ -960,7 +1013,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
 
       const [patientProfilesRes, finRes, medRes, recRes] = await Promise.all([
-        supabase.from("patients").select("user_id,responsavel"),
+        supabase.from("patients").select("user_id,responsavel,valor_mensal"),
         supabase.from("financial_records").select("*"),
         supabase.from("medical_records").select("*"),
         supabase.from("appointment_recurrences").select("*"),
@@ -970,9 +1023,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const patientProfile = (patientProfilesRes.data ?? []).find(
           (profile: any) => profile.user_id === item.id
         );
-        return patientProfile?.responsavel
-          ? { ...item, responsavel: patientProfile.responsavel }
-          : item;
+        if (!patientProfile) return item;
+        return {
+          ...item,
+          ...(patientProfile.responsavel ? { responsavel: patientProfile.responsavel } : {}),
+          ...(patientProfile.valor_mensal != null
+            ? { valor_mensal: Number(patientProfile.valor_mensal) }
+            : {}),
+        };
       });
 
       if (!patientProfilesRes.error) {
@@ -1161,9 +1219,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     realtimeLoadTimerRef.current = setTimeout(() => {
       realtimeLoadTimerRef.current = null;
-      refreshAppointmentsInBackground();
+      refreshInBackground();
     }, 300);
-  }, [refreshAppointmentsInBackground]);
+  }, [refreshInBackground]);
 
   /* ======================================================
      LOAD INICIAL
@@ -1332,6 +1390,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "appointment_doctors" },
+        scheduleRealtimeLoadAll
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "financial_records" },
         scheduleRealtimeLoadAll
       )
       .subscribe();
@@ -1570,39 +1633,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const isRecurrenceOverride = isInternalRecurrenceNote(base.notes);
 
       if (!isRecurrenceOverride) {
-        // cria registro financeiro pendente (inclui paciente/responsável)
-        const patient = getUserById(base.patient_id);
-        const patientName = patient?.name || "Paciente";
-        const { data: patientRow } = await supabase
-          .from("patients")
-          .select("responsavel")
-          .eq("user_id", base.patient_id)
-          .maybeSingle();
-        const responsibleName = patientRow?.responsavel || patient?.responsavel || "";
-        const subjectLabel = base.is_professional_meeting
-          ? "Reuniao com responsavel"
-          : "Consulta";
-        const responsibleLabel = responsibleName
-          ? ` | Responsavel: ${responsibleName}`
-          : "";
-        const { error: financialInsertError } = await supabase
+        // cria receita vinculada ao agendamento
+        const financialPayload = await buildAppointmentFinancialPayload({
+          ...base,
+          id: apt.id,
+          created_at: apt.created_at,
+          patient_ids: patientIds,
+          doctor_ids: doctorIds,
+        });
+        const { data: financialRecord, error: financialInsertError } = await supabase
           .from("financial_records")
-          .insert([
-          {
-            type: "receita",
-            amount: Number(base.price) || 0,
-            description: `${subjectLabel}: ${base.type} | Paciente: ${patientName}${responsibleLabel}`,
-            category: "Consulta",
-            date: base.date,
-            appointment_id: apt.id,
-            status: "pendente",
-          },
-        ]);
+          .insert([financialPayload])
+          .select("*")
+          .single();
         if (financialInsertError) {
           console.warn(
             "addAppointment financial_records non-fatal:",
             financialInsertError?.message || financialInsertError
           );
+        } else {
+          applyFinancialRows(financialRecord as FinancialRecord);
         }
       }
 
@@ -1890,19 +1940,80 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
 
       // atualiza financeiro quando houver mudança relevante
-      if (patch.price !== undefined || patch.status !== undefined) {
-        const finStatus =
-          patch.status === "cancelado" ? "cancelado" : "pendente";
-        await supabase
-          .from("financial_records")
-          .update({
-            amount: patch.price !== undefined ? Number(patch.price) || 0 : undefined,
-            status: finStatus,
-          })
-          .eq("appointment_id", id);
+      const shouldSyncFinancialRecord =
+        patch.price !== undefined ||
+        patch.status !== undefined ||
+        patch.date !== undefined ||
+        patch.type !== undefined ||
+        patch.patient_id !== undefined ||
+        patch.is_professional_meeting !== undefined;
+
+      if (shouldSyncFinancialRecord && previous) {
+        const appointmentForFinance: Partial<Appointment> & { id: string } = {
+          ...previous,
+          ...(patch as Partial<Appointment>),
+          id,
+          patient_id: patch.patient_id ?? previous.patient_id,
+          doctor_id: patch.doctor_id ?? previous.doctor_id,
+          date: patch.date ?? previous.date,
+          time: patch.time ?? previous.time,
+          type: patch.type ?? previous.type,
+          price:
+            patch.price !== undefined
+              ? Number(patch.price) || 0
+              : Number(previous.price) || 0,
+          status:
+            (patch.status as AppointmentStatus | undefined) ?? previous.status,
+          is_professional_meeting:
+            patch.is_professional_meeting ?? previous.is_professional_meeting,
+        };
+        const financialPayload = await buildAppointmentFinancialPayload(
+          appointmentForFinance
+        );
+        const finUpdate: Record<string, any> = {
+          type: financialPayload.type,
+          amount: financialPayload.amount,
+          description: financialPayload.description,
+          category: financialPayload.category,
+          date: financialPayload.date,
+        };
+        if (patch.status !== undefined) {
+          finUpdate.status = financialPayload.status;
+        }
+
+        const { data: updatedFinancialRows, error: financialUpdateError } =
+          await supabase
+            .from("financial_records")
+            .update(finUpdate)
+            .eq("appointment_id", id)
+            .select("*");
+
+        if (financialUpdateError) {
+          console.warn(
+            "updateAppointment financial_records non-fatal:",
+            financialUpdateError?.message || financialUpdateError
+          );
+        } else if (updatedFinancialRows?.length) {
+          applyFinancialRows(updatedFinancialRows as FinancialRecord[]);
+        } else {
+          const { data: insertedFinancialRecord, error: financialInsertError } =
+            await supabase
+              .from("financial_records")
+              .insert([financialPayload])
+              .select("*")
+              .single();
+
+          if (financialInsertError) {
+            console.warn(
+              "updateAppointment financial_records insert non-fatal:",
+              financialInsertError?.message || financialInsertError
+            );
+          } else {
+            applyFinancialRows(insertedFinancialRecord as FinancialRecord);
+          }
+        }
       }
 
-      // 🔥 se vierem relações, sincroniza
       if (patientIds) await trySyncAppointmentPatients(id, patientIds);
       if (doctorIds) await trySyncAppointmentDoctors(id, doctorIds);
 
@@ -2085,21 +2196,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (existingError) throw existingError;
 
         if (existingRecord?.id) {
-          const { error } = await supabase
+          const { data: updatedRecord, error } = await supabase
             .from("financial_records")
             .update(payload)
-            .eq("id", existingRecord.id);
+            .eq("id", existingRecord.id)
+            .select("*")
+            .single();
           if (error) throw error;
+          applyFinancialRows(updatedRecord as FinancialRecord);
           refreshInBackground();
           return true;
         }
       }
 
-      const { error } = await supabase
+      const { data: insertedRecord, error } = await supabase
         .from("financial_records")
-        .insert([payload]);
+        .insert([payload])
+        .select("*")
+        .single();
       if (error) throw error;
 
+      applyFinancialRows(insertedRecord as FinancialRecord);
       refreshInBackground();
       return true;
     } catch (err: any) {
@@ -2118,11 +2235,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (patch.amount !== undefined) {
         patch.amount = Number(patch.amount) || 0;
       }
-      const { error } = await supabase
+      const { data: updatedRecord, error } = await supabase
         .from("financial_records")
         .update(patch)
-        .eq("id", id);
+        .eq("id", id)
+        .select("*")
+        .single();
       if (error) throw error;
+      applyFinancialRows(updatedRecord as FinancialRecord);
 
       if (patch.status === "pago" || patch.status === "pendente") {
         createInternalNotification({
@@ -2153,6 +2273,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         .eq("id", id);
       if (error) throw error;
 
+      setFinancialRecords((prev) => prev.filter((record) => record.id !== id));
       refreshInBackground();
       return true;
     } catch (err: any) {

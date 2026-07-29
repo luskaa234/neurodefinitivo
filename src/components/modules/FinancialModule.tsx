@@ -99,6 +99,32 @@ const formatCurrency = (n: number) =>
     currency: "BRL",
   });
 
+const maskDateBR = (value: string) => {
+  const digits = value.replace(/\D/g, "").slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+};
+
+const parseDateBRToISO = (value: string) => {
+  const digits = value.replace(/\D/g, "");
+  if (digits.length !== 8) return "";
+
+  const day = Number(digits.slice(0, 2));
+  const month = Number(digits.slice(2, 4));
+  const year = Number(digits.slice(4, 8));
+  if (!day || !month || !year) return "";
+
+  const date = new Date(year, month - 1, day);
+  const isValid =
+    date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day;
+
+  if (!isValid) return "";
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+};
+
 function computeNetAmount(
   baseAmount: number,
   discountKind: DiscountKind,
@@ -304,6 +330,8 @@ export function FinancialModule() {
   >("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const dateFromIso = parseDateBRToISO(dateFrom);
+  const dateToIso = parseDateBRToISO(dateTo);
 
   const getNomeMedico = (id: string) =>
     doctors.find((d) => d.id === id)?.name || "Médico";
@@ -365,15 +393,15 @@ export function FinancialModule() {
         r.description.toLowerCase().includes(search.toLowerCase()) ||
         r.category.toLowerCase().includes(search.toLowerCase());
 
-      const d = new Date(r.date);
-      const afterFrom = dateFrom ? d >= new Date(dateFrom) : true;
-      const beforeTo = dateTo ? d <= new Date(dateTo + "T23:59:59") : true;
+      const d = new Date(`${r.date}T00:00:00`);
+      const afterFrom = dateFromIso ? d >= new Date(`${dateFromIso}T00:00:00`) : true;
+      const beforeTo = dateToIso ? d <= new Date(`${dateToIso}T23:59:59`) : true;
 
       return (
         matchesType && matchesStatus && matchesPayment && matchesSearch && afterFrom && beforeTo
       );
     });
-  }, [financialRecords, filterType, filterStatus, filterPayment, search, dateFrom, dateTo]);
+  }, [financialRecords, filterType, filterStatus, filterPayment, search, dateFromIso, dateToIso]);
 
   const contagemStatus = useMemo(() => {
     return filtered.reduce(
@@ -1009,25 +1037,43 @@ const success = await addFinancialRecord(payload);
               </SelectContent>
             </Select>
           </div>
-          <div className="md:col-span-1">
-            <Input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => {
-                setDateFrom(e.target.value);
-                setPage(1);
-              }}
-            />
-          </div>
-          <div className="md:col-span-1">
-            <Input
-              type="date"
-              value={dateTo}
-              onChange={(e) => {
-                setDateTo(e.target.value);
-                setPage(1);
-              }}
-            />
+          <div className="md:col-span-12 lg:col-span-4">
+            <div className="grid gap-2 rounded-md border bg-white p-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="financial-date-from" className="text-xs text-muted-foreground">
+                  De
+                </Label>
+                <Input
+                  id="financial-date-from"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="dd/mm/aaaa"
+                  className="min-w-[150px]"
+                  value={dateFrom}
+                  onChange={(e) => {
+                    setDateFrom(maskDateBR(e.target.value));
+                    setPage(1);
+                  }}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="financial-date-to" className="text-xs text-muted-foreground">
+                  Até
+                </Label>
+                <Input
+                  id="financial-date-to"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="dd/mm/aaaa"
+                  className="min-w-[150px]"
+                  value={dateTo}
+                  onChange={(e) => {
+                    setDateTo(maskDateBR(e.target.value));
+                    setPage(1);
+                  }}
+                />
+              </div>
+            </div>
           </div>
 
           {/* chips de status com contagem */}

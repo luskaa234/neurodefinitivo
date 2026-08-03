@@ -1,11 +1,10 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 
-// 🔹 Tipo do usuário
 interface User {
   id: string;
   name: string;
@@ -23,7 +22,6 @@ interface User {
   password?: string;
 }
 
-// 🔹 Tipo do contexto
 interface AuthContextType {
   user: User | null;
   login: (email: string, password: string) => Promise<boolean>;
@@ -32,45 +30,86 @@ interface AuthContextType {
   isLoading: boolean;
 }
 
-// 🔹 Criação do contexto
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const STORAGE_KEY = "neuro-integrar-user";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const router = useRouter();
 
-  // ✅ Carrega usuário salvo ao abrir o app
   useEffect(() => {
-    try {
-      const storedUser = localStorage.getItem("neuro-integrar-user");
-      if (storedUser) setUser(JSON.parse(storedUser));
-    } catch (error) {
-      console.error("Erro ao carregar usuário:", error);
-      localStorage.removeItem("neuro-integrar-user");
-    } finally {
-      setIsLoading(false);
-    }
+    let cancelled = false;
+
+    const loadStoredUser = async () => {
+      try {
+        const storedUser = localStorage.getItem(STORAGE_KEY);
+        if (!storedUser) return;
+
+        const parsedUser = JSON.parse(storedUser) as Partial<User>;
+        if (!parsedUser?.id) {
+          localStorage.removeItem(STORAGE_KEY);
+          return;
+        }
+
+        const { data: freshUser, error } = await supabase
+          .from("users")
+          .select("*")
+          .eq("id", parsedUser.id)
+          .single();
+
+        if (cancelled) return;
+
+        if (error || !freshUser) {
+          localStorage.removeItem(STORAGE_KEY);
+          setUser(null);
+          return;
+        }
+
+        if (freshUser.is_active === false) {
+          localStorage.removeItem(STORAGE_KEY);
+          setUser(null);
+          toast.error("Usuario inativo. Entre com uma conta ativa.");
+          return;
+        }
+
+        const userSession: User = { ...freshUser };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(userSession));
+        setUser(userSession);
+      } catch (error) {
+        console.error("Erro ao carregar usuario:", error);
+        localStorage.removeItem(STORAGE_KEY);
+        setUser(null);
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    };
+
+    loadStoredUser();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // ✅ Login normal (com email e senha)
   const login = async (email: string, password: string): Promise<boolean> => {
     try {
       setIsLoading(true);
 
+      const normalizedEmail = email.trim().toLowerCase();
       const { data: userData, error } = await supabase
         .from("users")
         .select("*")
-        .eq("email", email)
+        .eq("email", normalizedEmail)
         .single();
 
       if (error || !userData) {
-        toast.error("E-mail não encontrado");
+        toast.error("E-mail nao encontrado");
         return false;
       }
 
-      if (!userData.is_active) {
-        toast.error("Usuário inativo");
+      if (userData.is_active === false) {
+        toast.error("Usuario inativo");
         return false;
       }
 
@@ -80,7 +119,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const userSession: User = { ...userData };
-      localStorage.setItem("neuro-integrar-user", JSON.stringify(userSession));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(userSession));
       setUser(userSession);
 
       toast.success(`Bem-vindo, ${userData.name}!`);
@@ -95,7 +134,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // ✅ Login direto por ID (para “Entrar como usuário”)
   const loginAsUser = async (userId: string): Promise<boolean> => {
     try {
       setIsLoading(true);
@@ -107,17 +145,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .single();
 
       if (error || !userData) {
-        toast.error("Usuário não encontrado");
+        toast.error("Usuario nao encontrado");
         return false;
       }
 
-      if (!userData.is_active) {
-        toast.error("Usuário inativo");
+      if (userData.is_active === false) {
+        toast.error("Usuario inativo");
         return false;
       }
 
       const userSession: User = { ...userData };
-      localStorage.setItem("neuro-integrar-user", JSON.stringify(userSession));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(userSession));
       setUser(userSession);
 
       toast.success(`Logado como ${userData.name}`);
@@ -125,32 +163,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       return true;
     } catch (error) {
-      console.error("Erro ao logar como usuário:", error);
-      toast.error("Erro ao tentar logar como usuário");
+      console.error("Erro ao logar como usuario:", error);
+      toast.error("Erro ao tentar logar como usuario");
       return false;
     } finally {
       setIsLoading(false);
     }
   };
 
-  // ✅ Logout
   const logout = async () => {
-    localStorage.removeItem("neuro-integrar-user");
+    localStorage.removeItem(STORAGE_KEY);
     setUser(null);
     toast.success("Logout realizado com sucesso!");
     router.push("/");
   };
 
   return (
-    <AuthContext.Provider
-      value={{ user, login, loginAsUser, logout, isLoading }}
-    >
+    <AuthContext.Provider value={{ user, login, loginAsUser, logout, isLoading }}>
       {children}
     </AuthContext.Provider>
   );
 }
 
-// ✅ Hook para consumir o contexto
 export function useAuth(): AuthContextType {
   const context = useContext(AuthContext);
   if (!context) {

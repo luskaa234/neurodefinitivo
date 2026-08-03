@@ -6,6 +6,7 @@
     "dev": "next dev -H 0.0.0.0 -p 3000",
     "build": "next build",
     "start": "next start",
+    "activate-user": "node scripts/activate-user.js",
     "lint": "next lint"
   },
   "dependencies": {

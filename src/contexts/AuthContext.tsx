@@ -69,7 +69,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (freshUser.is_active === false) {
           localStorage.removeItem(STORAGE_KEY);
           setUser(null);
-          toast.error("Usuario inativo. Entre com uma conta ativa.");
+          toast.error("Usuário inativo. Entre com uma conta ativa.");
           return;
         }
 
@@ -77,7 +77,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(userSession));
         setUser(userSession);
       } catch (error) {
-        console.error("Erro ao carregar usuario:", error);
+        console.error("Erro ao carregar usuário:", error);
         localStorage.removeItem(STORAGE_KEY);
         setUser(null);
       } finally {
@@ -104,12 +104,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .single();
 
       if (error || !userData) {
-        toast.error("E-mail nao encontrado");
+        toast.error("E-mail não encontrado");
         return false;
       }
 
       if (userData.is_active === false) {
-        toast.error("Usuario inativo");
+        toast.error("Usuário inativo");
         return false;
       }
 
@@ -145,12 +145,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .single();
 
       if (error || !userData) {
-        toast.error("Usuario nao encontrado");
+        toast.error("Usuário não encontrado");
         return false;
       }
 
       if (userData.is_active === false) {
-        toast.error("Usuario inativo");
+        toast.error("Usuário inativo");
         return false;
       }
 
@@ -163,8 +163,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       return true;
     } catch (error) {
-      console.error("Erro ao logar como usuario:", error);
-      toast.error("Erro ao tentar logar como usuario");
+      console.error("Erro ao logar como usuário:", error);
+      toast.error("Erro ao tentar logar como usuário");
       return false;
     } finally {
       setIsLoading(false);

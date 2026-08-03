@@ -22,7 +22,7 @@ async function main() {
   const query = process.argv.slice(2).join(" ").trim();
   if (!query) {
     console.error("Uso: node scripts/activate-user.js email@dominio.com");
-    console.error('Ou:  node scripts/activate-user.js "Nome do usuario"');
+    console.error('Ou:  node scripts/activate-user.js "Nome do usuário"');
     process.exit(1);
   }
 
@@ -48,19 +48,19 @@ async function main() {
 
   if (lookupError) throw lookupError;
   if (!users?.length) {
-    console.error(`Nenhum usuario encontrado para: ${query}`);
+    console.error(`Nenhum usuário encontrado para: ${query}`);
     process.exit(1);
   }
 
   if (users.length > 1) {
     console.table(users);
-    console.error("Mais de um usuario encontrado. Use o email exato.");
+    console.error("Mais de um usuário encontrado. Use o email exato.");
     process.exit(1);
   }
 
   const user = users[0];
   if (user.is_active === true) {
-    console.log("Usuario ja esta ativo:");
+    console.log("Usuário já está ativo:");
     console.table([user]);
     return;
   }
@@ -74,7 +74,7 @@ async function main() {
 
   if (updateError) throw updateError;
 
-  console.log("Usuario ativado:");
+  console.log("Usuário ativado:");
   console.table([updated]);
 }
 

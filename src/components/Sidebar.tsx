@@ -92,7 +92,6 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
       case "financeiro":
         return [
           ...baseItems,
-          { id: "financeiro", label: "Financeiro", icon: DollarSign },
           profileItem,
         ];
 
@@ -122,7 +121,6 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
         return [
           ...baseItems,
           { id: "meus-agendamentos", label: "Meus Agendamentos", icon: Calendar },
-          { id: "financeiro", label: "Financeiro", icon: DollarSign },
           { id: "prontuarios", label: "Meus Prontuários", icon: FileText },
           { id: "notificacoes", label: "Notificações", icon: Bell },
         ];

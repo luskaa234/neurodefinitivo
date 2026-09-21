@@ -55,6 +55,7 @@ import {
   Save,
 } from "lucide-react";
 import { useApp } from "@/contexts/AppContext";
+import { cleanAppointmentNotes } from "@/utils/appointmentNotes";
 import { formatDateBR, nowLocal } from "@/utils/date";
 import { useAuth } from "@/contexts/AuthContext";
 import { useForm } from "react-hook-form";
@@ -99,15 +100,6 @@ export function ScheduleGrid() {
   const watchDate = watch("date");
   const watchTime = watch("time");
 
-  useEffect(() => {
-    if (selectedService) {
-      const service = services.find((s) => s.name === selectedService);
-      if (service) {
-        setValue("price", service.price);
-      }
-    }
-  }, [selectedService, services, setValue]);
-
   // Horários fixos até 21:00
   const generateTimeSlots = () => {
     const slots: string[] = [];
@@ -134,10 +126,14 @@ export function ScheduleGrid() {
 
   // salvar edição
   const handleSaveEdit = async () => {
-    const success = await updateAppointment(editingAppointment.id, localData);
+    const cleanedLocalData = {
+      ...localData,
+      notes: cleanAppointmentNotes(localData.notes),
+    };
+    const success = await updateAppointment(editingAppointment.id, cleanedLocalData);
     if (success) {
       toast.success("✅ Consulta atualizada com sucesso!");
-      setEditingAppointment({ ...editingAppointment, ...localData });
+      setEditingAppointment({ ...editingAppointment, ...cleanedLocalData });
       setIsEditing(false);
     } else {
       toast.error("❌ Erro ao salvar alterações.");
@@ -173,16 +169,15 @@ export function ScheduleGrid() {
                     <strong>Horário:</strong> {editingAppointment.time}
                   </p>
                   <p>
-                    <strong>Valor:</strong> R${" "}
-                    {editingAppointment.price.toLocaleString("pt-BR")}
-                  </p>
-                  <p>
                     <strong>Notas:</strong>{" "}
-                    {editingAppointment.notes || "Sem observações"}
+                    {cleanAppointmentNotes(editingAppointment.notes) || "Sem observações"}
                   </p>
 
                   <Button onClick={() => {
-                    setLocalData(editingAppointment);
+                    setLocalData({
+                      ...editingAppointment,
+                      notes: cleanAppointmentNotes(editingAppointment.notes),
+                    });
                     setIsEditing(true);
                   }}>
                     <Edit className="mr-2 h-4 w-4" /> Editar
@@ -209,22 +204,14 @@ export function ScheduleGrid() {
                   />
 
                   <Label>Preço</Label>
-                  <Input
-                    type="number"
-                    value={localData.price}
-                    onChange={(e) =>
-                      setLocalData({
-                        ...localData,
-                        price: parseFloat(e.target.value),
-                      })
-                    }
-                  />
-
                   <Label>Notas</Label>
                   <Textarea
                     value={localData.notes || ""}
                     onChange={(e) =>
-                      setLocalData({ ...localData, notes: e.target.value })
+                      setLocalData({
+                        ...localData,
+                        notes: cleanAppointmentNotes(e.target.value),
+                      })
                     }
                   />
 

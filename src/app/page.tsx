@@ -20,7 +20,6 @@ import { UserProfile } from "@/components/modules/UserProfile";
 import { SystemSettings } from "@/components/modules/Settings";
 import { PatientDashboard } from "@/components/modules/PatientDashboard";
 import { PatientRecords } from "@/components/modules/PatientRecords";
-import { PatientFinance } from "@/components/modules/PatientFinance";
 import { PatientAppointments } from "@/components/modules/PatientAppointments";
 import { DoctorPatients } from "@/components/modules/DoctorPatients";
 import { Loader2 } from "lucide-react";
@@ -124,8 +123,6 @@ export default function Home() {
           return <PatientDashboard patientId={user.id} />;
         case "meus-agendamentos":
           return <PatientAppointments patientId={user.id} />;
-        case "financeiro":
-          return <PatientFinance patientId={user.id} />;
         case "prontuarios":
           return <PatientRecords patientId={user.id} />;
         default:
@@ -149,6 +146,16 @@ export default function Home() {
       case "agendamento":
         return <ExcelScheduleGrid />;
       case "financeiro":
+        if (user.role !== "admin") {
+          return (
+            <div className="flex h-64 items-center justify-center">
+              <div className="text-center">
+                <h2 className="mb-2 text-2xl font-bold">Acesso negado</h2>
+                <p className="text-gray-600">Valores financeiros ficam disponiveis apenas para ADMIN.</p>
+              </div>
+            </div>
+          );
+        }
         return <FinancialModule />;
       case "admin-financeiro-tabela-valores":
         if (user.role !== "admin") {

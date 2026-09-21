@@ -22,6 +22,7 @@ import { z } from "zod";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { useApp } from "@/contexts/AppContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { formatDateBR, formatDateTimeBR } from "@/utils/date";
 
 // ===== Schema (cadastro manual) =====
@@ -57,6 +58,8 @@ type PatientRow = {
 
 export function PatientManagement() {
   const { reloadAll } = useApp();
+  const { user } = useAuth();
+  const canSeeFinancialValues = user?.role === "admin";
   const [patients, setPatients] = useState<PatientRow[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -146,7 +149,7 @@ export function PatientManagement() {
           address: data.address,
           responsavel: data.responsavel,
           tipo_atendimento: data.tipo_atendimento,
-          valor_mensal: Number(data.valor_mensal),
+          valor_mensal: canSeeFinancialValues ? Number(data.valor_mensal) : null,
         }])
         .select()
         .single();
@@ -233,7 +236,7 @@ export function PatientManagement() {
           address: editing.address,
           responsavel: editing.responsavel,
           tipo_atendimento: editing.tipo_atendimento,
-          valor_mensal: editing.valor_mensal,
+          ...(canSeeFinancialValues ? { valor_mensal: editing.valor_mensal } : {}),
         })
         .eq("id", editing.id);
       if (pErr) {
@@ -340,7 +343,9 @@ export function PatientManagement() {
   const exportCSV = (data: PatientRow[]) => {
     const header = [
       "name","email","phone","is_active",
-      "cpf","birth_date","address","responsavel","tipo_atendimento","valor_mensal","created_at"
+      "cpf","birth_date","address","responsavel","tipo_atendimento",
+      ...(canSeeFinancialValues ? ["valor_mensal"] : []),
+      "created_at"
     ];
     const rows = data.map((p) => ([
       p.name ?? "",
@@ -352,7 +357,7 @@ export function PatientManagement() {
       p.address ?? "",
       p.responsavel ?? "",
       p.tipo_atendimento ?? "",
-      p.valor_mensal != null ? String(p.valor_mensal) : "",
+      ...(canSeeFinancialValues ? [p.valor_mensal != null ? String(p.valor_mensal) : ""] : []),
       p.created_at ?? ""
     ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")));
 
@@ -431,7 +436,11 @@ export function PatientManagement() {
                 <Input placeholder="Endereço" {...register("address")} />
                 <Input placeholder="Responsável" {...register("responsavel")} />
                 <Input placeholder="Serviço(s)" {...register("tipo_atendimento")} />
-                <Input type="number" placeholder="Valor mensal" {...register("valor_mensal")} />
+                {canSeeFinancialValues ? (
+                  <Input type="number" placeholder="Valor mensal" {...register("valor_mensal")} />
+                ) : (
+                  <input type="hidden" value="0" {...register("valor_mensal")} />
+                )}
                 <div className="col-span-2 flex justify-end">
                 <Button type="submit" disabled={isSubmitting} className="bg-primary text-primary-foreground hover:bg-primary/90">
                   {isSubmitting ? "Salvando..." : "Salvar"}
@@ -480,7 +489,7 @@ export function PatientManagement() {
                     <TableHead>Email</TableHead>
                     <TableHead>Telefone</TableHead>
                     <TableHead>Serviço</TableHead>
-                    <TableHead>Valor</TableHead>
+                    {canSeeFinancialValues && <TableHead>Valor</TableHead>}
                     <TableHead className="w-44">Ações</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -493,9 +502,11 @@ export function PatientManagement() {
                       <TableCell className="max-w-[240px] truncate" title={p.tipo_atendimento}>
                         {p.tipo_atendimento || "-"}
                       </TableCell>
-                      <TableCell>
-                        {p.valor_mensal != null ? `R$ ${Number(p.valor_mensal).toLocaleString("pt-BR")}` : "-"}
-                      </TableCell>
+                      {canSeeFinancialValues && (
+                        <TableCell>
+                          {p.valor_mensal != null ? `R$ ${Number(p.valor_mensal).toLocaleString("pt-BR")}` : "-"}
+                        </TableCell>
+                      )}
                       <TableCell>
                         <div className="flex gap-2">
                           <Button size="sm" variant="outline" onClick={() => openView(p)}>
@@ -513,7 +524,7 @@ export function PatientManagement() {
                   ))}
                   {filteredPatients.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={6} className="text-center text-gray-500 py-8">
+                      <TableCell colSpan={canSeeFinancialValues ? 6 : 5} className="text-center text-gray-500 py-8">
                         Nenhum paciente encontrado.
                       </TableCell>
                     </TableRow>
@@ -536,7 +547,9 @@ export function PatientManagement() {
                   <div><b>Email:</b> {p.email || "-"}</div>
                   <div><b>Telefone:</b> {p.phone || "-"}</div>
                   <div className="line-clamp-3"><b>Serviços:</b> {p.tipo_atendimento || "-"}</div>
-                  <div><b>Valor:</b> {p.valor_mensal != null ? `R$ ${Number(p.valor_mensal).toLocaleString("pt-BR")}` : "-"}</div>
+                  {canSeeFinancialValues && (
+                    <div><b>Valor:</b> {p.valor_mensal != null ? `R$ ${Number(p.valor_mensal).toLocaleString("pt-BR")}` : "-"}</div>
+                  )}
 
                   <div className="flex gap-2 pt-2">
                     <Button size="sm" variant="outline" onClick={() => openView(p)}>
@@ -572,7 +585,9 @@ export function PatientManagement() {
               <div className="col-span-2"><b>Endereço:</b> {viewPatient.address || "-"}</div>
               <div className="col-span-2"><b>Responsável:</b> {viewPatient.responsavel || "-"}</div>
               <div className="col-span-2"><b>Serviço(s):</b> {viewPatient.tipo_atendimento || "-"}</div>
-              <div><b>Valor:</b> {viewPatient.valor_mensal != null ? `R$ ${Number(viewPatient.valor_mensal).toLocaleString("pt-BR")}` : "-"}</div>
+              {canSeeFinancialValues && (
+                <div><b>Valor:</b> {viewPatient.valor_mensal != null ? `R$ ${Number(viewPatient.valor_mensal).toLocaleString("pt-BR")}` : "-"}</div>
+              )}
               <div><b>Status:</b> {viewPatient.is_active ? "Ativo" : "Inativo"}</div>
               <div className="col-span-2"><b>Criado em:</b> {viewPatient.created_at ? formatDateTimeBR(viewPatient.created_at) : "-"}</div>
             </div>
@@ -640,14 +655,16 @@ export function PatientManagement() {
                 value={editing.tipo_atendimento || ""}
                 onChange={(e) => setEditing({ ...editing, tipo_atendimento: e.target.value })}
               />
-              <Input
-                type="number"
-                placeholder="Valor mensal"
-                value={editing.valor_mensal != null ? String(editing.valor_mensal) : ""}
-                onChange={(e) =>
-                  setEditing({ ...editing, valor_mensal: e.target.value === "" ? null : Number(e.target.value) })
-                }
-              />
+              {canSeeFinancialValues && (
+                <Input
+                  type="number"
+                  placeholder="Valor mensal"
+                  value={editing.valor_mensal != null ? String(editing.valor_mensal) : ""}
+                  onChange={(e) =>
+                    setEditing({ ...editing, valor_mensal: e.target.value === "" ? null : Number(e.target.value) })
+                  }
+                />
+              )}
 
               <div className="col-span-2 flex justify-end gap-2 pt-2">
                 <Button variant="outline" onClick={() => { setIsEditOpen(false); setEditing(null); }}>

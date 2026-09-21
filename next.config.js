@@ -1,5 +1,5 @@
 /** @type {import('next').NextConfig} */
-const isProd = process.env.VERCEL === '1';
+const isProd = process.env.NODE_ENV === 'production';
 
 let withPWA = (config) => config;
 
@@ -9,7 +9,7 @@ if (isProd) {
 
   withPWA = withPWAFactory({
     dest: 'public',
-    register: true,
+    register: false,
     skipWaiting: true,
     reloadOnOnline: true,
     disable: false,

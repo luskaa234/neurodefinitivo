@@ -30,6 +30,7 @@ import { getAppointmentPersonLabel } from '@/utils/appointments';
 export function Dashboard() {
   const { user } = useAuth();
   const { doctors, patients, appointments, financialRecords, updateAppointment } = useApp();
+  const canSeeFinancialValues = user?.role === 'admin';
   const [isAlertsDialogOpen, setIsAlertsDialogOpen] = useState(false);
   const [pendingSearch, setPendingSearch] = useState('');
   const [pendingDate, setPendingDate] = useState('');
@@ -225,7 +226,7 @@ export function Dashboard() {
     (apt) => apt.status === "confirmado"
   );
 
-  const thisMonthRevenue = Array.isArray(financialRecords)
+  const thisMonthRevenue = canSeeFinancialValues && Array.isArray(financialRecords)
     ? financialRecords
         .filter(record => 
           record.type === 'receita' && 
@@ -331,24 +332,16 @@ export function Dashboard() {
           },
           {
             title: 'Receita do Mês',
-            value: `R$ ${thisMonthRevenue.toLocaleString('pt-BR')}`,
-            description: 'Faturamento mensal',
-            icon: DollarSign,
-            color: 'text-emerald-600',
-            bgColor: 'bg-emerald-50',
-            borderColor: 'border-emerald-200'
+            value: todayAppointments.length.toString(),
+            description: 'Agendamentos para hoje',
+            icon: Calendar,
+            color: 'text-blue-600',
+            bgColor: 'bg-blue-50',
+            borderColor: 'border-blue-200'
           }
         ];
 
       case 'financeiro':
-        const thisMonthExpenses = Array.isArray(financialRecords)
-          ? financialRecords
-              .filter(r => r.type === 'despesa' && r.status === 'pago' && new Date(r.date).getMonth() === today.getMonth())
-              .reduce((sum, r) => sum + r.amount, 0)
-          : 0;
-        
-        const netProfit = thisMonthRevenue - thisMonthExpenses;
-        
         return [
           {
             title: 'Receita do Mês',
@@ -361,32 +354,30 @@ export function Dashboard() {
           },
           {
             title: 'Despesas do Mês',
-            value: `R$ ${thisMonthExpenses.toLocaleString('pt-BR')}`,
-            description: 'Gastos confirmados',
-            icon: TrendingUp,
-            color: 'text-red-600',
-            bgColor: 'bg-red-50',
-            borderColor: 'border-red-200'
+            value: confirmedAppointmentsThisMonth.toString(),
+            description: 'Consultas confirmadas no mes',
+            icon: CheckCircle,
+            color: 'text-green-600',
+            bgColor: 'bg-green-50',
+            borderColor: 'border-green-200'
           },
           {
             title: 'Lucro Líquido',
-            value: `R$ ${netProfit.toLocaleString('pt-BR')}`,
-            description: 'Receita - Despesas',
-            icon: Target,
-            color: netProfit >= 0 ? 'text-green-600' : 'text-red-600',
-            bgColor: netProfit >= 0 ? 'bg-green-50' : 'bg-red-50',
-            borderColor: netProfit >= 0 ? 'border-green-200' : 'border-red-200'
-          },
-          {
-            title: 'Pendentes',
-            value: Array.isArray(financialRecords) 
-              ? financialRecords.filter(r => r.status === 'pendente').length.toString()
-              : '0',
-            description: 'Pagamentos pendentes',
+            value: pendingAppointments.length.toString(),
+            description: 'Aguardando confirmacao',
             icon: Clock,
             color: 'text-yellow-600',
             bgColor: 'bg-yellow-50',
             borderColor: 'border-yellow-200'
+          },
+          {
+            title: 'Pendentes',
+            value: Array.isArray(patients) ? patients.length.toString() : '0',
+            description: 'Pacientes cadastrados',
+            icon: Users,
+            color: 'text-purple-600',
+            bgColor: 'bg-purple-50',
+            borderColor: 'border-purple-200'
           }
         ];
 
@@ -548,7 +539,46 @@ export function Dashboard() {
     }
   };
 
-  const metrics = getMetricsForRole();
+  const financeSafeMetrics = [
+    {
+      title: 'Consultas Hoje',
+      value: todayAppointments.length.toString(),
+      description: 'Agendamentos para hoje',
+      icon: Calendar,
+      color: 'text-blue-600',
+      bgColor: 'bg-blue-50',
+      borderColor: 'border-blue-200'
+    },
+    {
+      title: 'Confirmadas',
+      value: confirmedAppointmentsThisMonth.toString(),
+      description: 'Consultas confirmadas no mes',
+      icon: CheckCircle,
+      color: 'text-green-600',
+      bgColor: 'bg-green-50',
+      borderColor: 'border-green-200'
+    },
+    {
+      title: 'Pendentes',
+      value: pendingAppointments.length.toString(),
+      description: 'Aguardando confirmacao',
+      icon: Clock,
+      color: 'text-yellow-600',
+      bgColor: 'bg-yellow-50',
+      borderColor: 'border-yellow-200'
+    },
+    {
+      title: 'Total de Pacientes',
+      value: Array.isArray(patients) ? patients.length.toString() : '0',
+      description: 'Pacientes cadastrados',
+      icon: Users,
+      color: 'text-purple-600',
+      bgColor: 'bg-purple-50',
+      borderColor: 'border-purple-200'
+    }
+  ];
+
+  const metrics = user?.role === 'financeiro' ? financeSafeMetrics : getMetricsForRole();
 
   const isDoctor = user?.role === "medico";
   const upcomingList = isDoctor ? todayAppointments : upcomingAppointmentsFiltered;
@@ -847,7 +877,7 @@ export function Dashboard() {
                                 <TableHead>Paciente</TableHead>
                                 <TableHead>Médico</TableHead>
                                 <TableHead>Tipo</TableHead>
-                                {user?.role !== "medico" && <TableHead>Valor</TableHead>}
+                                {canSeeFinancialValues && <TableHead>Valor</TableHead>}
                                 <TableHead>Ações</TableHead>
                               </TableRow>
                             </TableHeader>
@@ -869,7 +899,7 @@ export function Dashboard() {
                                     {getDoctorName(appointment.doctor_id)}
                                   </TableCell>
                                   <TableCell>{appointment.type}</TableCell>
-                                  {user?.role !== "medico" && (
+                                  {canSeeFinancialValues && (
                                     <TableCell className="text-green-600 font-medium">
                                       R$ {appointment.price.toLocaleString('pt-BR')}
                                     </TableCell>
@@ -888,7 +918,7 @@ export function Dashboard() {
                               ))}
                               {filteredPendingAppointments.length === 0 && (
                                 <TableRow>
-                                  <TableCell colSpan={user?.role !== "medico" ? 6 : 5} className="text-center text-sm text-gray-500">
+                                  <TableCell colSpan={canSeeFinancialValues ? 6 : 5} className="text-center text-sm text-gray-500">
                                     Nenhuma consulta encontrada com os filtros atuais
                                   </TableCell>
                                 </TableRow>

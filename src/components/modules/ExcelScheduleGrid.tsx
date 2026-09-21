@@ -41,6 +41,7 @@ import {
 import { useApp } from "@/contexts/AppContext";
 import { supabase } from "@/lib/supabase";
 import { loadStoredSettings } from "@/lib/appSettings";
+import { cleanAppointmentNotes } from "@/utils/appointmentNotes";
 import { formatDateLongBR, formatMonthBR } from "@/utils/date";
 
 /* ======================================================
@@ -601,7 +602,7 @@ export default function ExcelScheduleGrid() {
       time: apt.time || "",
       type: apt.type || "",
       price: String(apt.price ?? ""),
-      notes: apt.notes || "",
+      notes: cleanAppointmentNotes(apt.notes),
       status: toUiStatus(apt.status),
       is_fixed: Boolean(apt.is_fixed),
       is_professional_meeting: Boolean(apt.is_professional_meeting),
@@ -663,7 +664,7 @@ export default function ExcelScheduleGrid() {
       time: form.time,
       type: form.type.trim(),
       price: Number(form.price) || 0,
-      notes: form.notes,
+      notes: cleanAppointmentNotes(form.notes),
       status: toDbStatus(nextStatus),
       is_fixed: form.is_fixed,
       is_professional_meeting: form.is_professional_meeting,
@@ -1214,12 +1215,9 @@ export default function ExcelScheduleGrid() {
   <Select
     value={form.type}
     onValueChange={(value) => {
-      const service = services.find((s) => s.name === value);
-
       setForm((s) => ({
         ...s,
         type: value,
-        price: service ? String(service.price ?? "") : s.price,
       }));
     }}
   >
@@ -1798,18 +1796,6 @@ export default function ExcelScheduleGrid() {
               Reunião do médico com o responsável (não é atendimento clínico)
             </label>
 
-            {/* VALOR */}
-            <div className="space-y-1">
-              <label className="text-[11px] text-gray-600">Valor (R$)</label>
-              <Input
-                type="number"
-                className="h-10"
-                placeholder="0,00"
-                value={form.price}
-                onChange={(e) => setForm((s) => ({ ...s, price: e.target.value }))}
-              />
-            </div>
-
             {/* OBS */}
             <div className="space-y-1">
               <label className="text-[11px] text-gray-600">Observações</label>
@@ -1817,7 +1803,12 @@ export default function ExcelScheduleGrid() {
                 className="min-h-[100px]"
                 placeholder="Opcional..."
                 value={form.notes}
-                onChange={(e) => setForm((s) => ({ ...s, notes: e.target.value }))}
+                onChange={(e) =>
+                  setForm((s) => ({
+                    ...s,
+                    notes: cleanAppointmentNotes(e.target.value),
+                  }))
+                }
               />
             </div>
 
@@ -2239,23 +2230,17 @@ export default function ExcelScheduleGrid() {
               </label>
 
               <div className="space-y-1">
-                <label className="text-[11px] text-gray-600">Valor (R$)</label>
-                <Input
-                  type="number"
-                  className="h-10"
-                  placeholder="0,00"
-                  value={form.price}
-                  onChange={(e) => setForm((s) => ({ ...s, price: e.target.value }))}
-                />
-              </div>
-
-              <div className="space-y-1">
                 <label className="text-[11px] text-gray-600">Observações</label>
                 <Textarea
                   className="min-h-[100px]"
                   placeholder="Opcional..."
                   value={form.notes}
-                  onChange={(e) => setForm((s) => ({ ...s, notes: e.target.value }))}
+                  onChange={(e) =>
+                    setForm((s) => ({
+                      ...s,
+                      notes: cleanAppointmentNotes(e.target.value),
+                    }))
+                  }
                 />
               </div>
 

@@ -154,7 +154,11 @@ export const loadStoredSettings = (): AppSettings => {
 
 export const saveSettings = (settings: AppSettings) => {
   if (typeof window === "undefined") return;
-  localStorage.setItem("app-settings", JSON.stringify(settings));
+  try {
+    localStorage.setItem("app-settings", JSON.stringify(settings));
+  } catch {
+    // non-fatal: settings still apply in memory for the current session.
+  }
 };
 
 const hexToHsl = (hex: string) => {
@@ -218,8 +222,6 @@ const ensureLink = (selector: string, attrs: Record<string, string>) => {
   return element;
 };
 
-let manifestBlobUrl: string | null = null;
-
 export const applySettingsToDocument = (settings: AppSettings) => {
   if (typeof document === "undefined") return;
 
@@ -276,47 +278,5 @@ export const applySettingsToDocument = (settings: AppSettings) => {
   }
 
   const manifestLink = ensureLink('link[rel="manifest"]', { rel: "manifest" });
-  if (manifestBlobUrl) {
-    URL.revokeObjectURL(manifestBlobUrl);
-  }
-
-  const pwaTypeMatch = settings.logo_pwa_url?.match(/^data:(.*?);/);
-  const pwaType = pwaTypeMatch ? pwaTypeMatch[1] : "image/png";
-
-  const manifestData = {
-    name: settings.site_name || settings.company_name,
-    short_name: settings.site_short_name || settings.company_name,
-    description: settings.site_description || "",
-    start_url: "./",
-    scope: "./",
-    id: "./",
-    display: "standalone",
-    orientation: "portrait-primary",
-    background_color: settings.brand_background,
-    theme_color: settings.brand_primary,
-    icons: settings.logo_pwa_url
-      ? [
-          {
-            src: settings.logo_pwa_url,
-            sizes: "192x192",
-            type: pwaType,
-            purpose: "maskable any",
-          },
-          {
-            src: settings.logo_pwa_url,
-            sizes: "512x512",
-            type: pwaType,
-            purpose: "maskable any",
-          },
-        ]
-      : [],
-    lang: "pt-BR",
-    dir: "ltr",
-  };
-
-  const manifestBlob = new Blob([JSON.stringify(manifestData)], {
-    type: "application/manifest+json",
-  });
-  manifestBlobUrl = URL.createObjectURL(manifestBlob);
-  manifestLink.setAttribute("href", manifestBlobUrl);
+  manifestLink.setAttribute("href", "/manifest.json");
 };

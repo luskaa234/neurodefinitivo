@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "activate-user": "node scripts/activate-user.js",
-    "lint": "next lint"
+    "lint": "eslint ."
   },
   "dependencies": {
     "@ducanh2912/next-pwa": "^10.2.6",
@@ -71,6 +71,7 @@
     "zod": "^3.24.1"
   },
   "devDependencies": {
+    "@typescript-eslint/eslint-plugin": "^8.54.0",
     "@types/node": "^22",
     "@types/react": "^19.1.13",
     "@types/react-dom": "^19",

@@ -829,7 +829,7 @@ export function SystemSettings() {
                   
                   <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg">
                     <p className="text-sm text-blue-700">
-                      <strong>💡 Dica:</strong> Clique em "Testar WhatsApp" para verificar se o número está funcionando corretamente
+                      <strong>💡 Dica:</strong> Clique em &quot;Testar WhatsApp&quot; para verificar se o número está funcionando corretamente
                     </p>
                   </div>
                 </div>

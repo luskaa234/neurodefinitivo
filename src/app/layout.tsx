@@ -6,18 +6,16 @@ import RegisterSW from "@/components/pwa/RegisterSW";
 import SettingsApplier from "@/components/SettingsApplier";
 
 export const metadata: Metadata = {
-  title: "Neuro Integrar - Sistema de Gestão",
-  description: "Sistema completo para gestão de clínicas neurológicas",
+  title: "Neuro Integrar - Sistema de Gestao",
+  description: "Sistema completo para gestao de clinicas neurologicas",
   manifest: "/manifest.json",
-  // ❌ NÃO use themeColor aqui (gera warning)
   icons: {
     icon: [
-      { url: "/favicon-16x16.png", sizes: "16x16", type: "image/png" },
-      { url: "/favicon-32x32.png", sizes: "32x32", type: "image/png" },
+      { url: "/favicon.ico" },
       { url: "/icon-192x192.png", sizes: "192x192", type: "image/png" },
       { url: "/icon-512x512.png", sizes: "512x512", type: "image/png" },
     ],
-    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+    apple: [{ url: "/icon-192x192.png", sizes: "192x192", type: "image/png" }],
   },
   appleWebApp: {
     capable: true,
@@ -26,7 +24,6 @@ export const metadata: Metadata = {
   },
 };
 
-// ✅ coloque themeColor aqui:
 export const viewport: Viewport = {
   themeColor: "#2563eb",
   width: "device-width",
@@ -40,8 +37,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <meta name="theme-color" content="#2563eb" />
         <link rel="icon" href="/favicon.ico" />
-        {/* use os mesmos caminhos dos ícones acima */}
-        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+        <link rel="apple-touch-icon" href="/icon-192x192.png" />
       </head>
       <body className="antialiased">
         <AuthProvider>

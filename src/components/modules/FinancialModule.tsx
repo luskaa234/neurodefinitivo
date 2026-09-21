@@ -125,6 +125,12 @@ const parseDateBRToISO = (value: string) => {
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 };
 
+const formatISOToDateBR = (value: string) => {
+  const [year, month, day] = value.split("-");
+  if (!year || !month || !day) return "";
+  return `${day}/${month}/${year}`;
+};
+
 function computeNetAmount(
   baseAmount: number,
   discountKind: DiscountKind,
@@ -332,6 +338,15 @@ export function FinancialModule() {
   const [dateTo, setDateTo] = useState("");
   const dateFromIso = parseDateBRToISO(dateFrom);
   const dateToIso = parseDateBRToISO(dateTo);
+  const todayIso = toInputDate(nowLocal());
+  const todayBR = formatISOToDateBR(todayIso);
+  const isTodayFilter = dateFromIso === todayIso && dateToIso === todayIso;
+
+  const applyTodayFilter = () => {
+    setDateFrom(todayBR);
+    setDateTo(todayBR);
+    setPage(1);
+  };
 
   const getNomeMedico = (id: string) =>
     doctors.find((d) => d.id === id)?.name || "Médico";
@@ -1038,7 +1053,7 @@ const success = await addFinancialRecord(payload);
             </Select>
           </div>
           <div className="md:col-span-12 lg:col-span-4">
-            <div className="grid gap-2 rounded-md border bg-white p-3 sm:grid-cols-2">
+            <div className="grid gap-2 rounded-md border bg-white p-3 sm:grid-cols-[1fr_1fr_auto]">
               <div className="space-y-1.5">
                 <Label htmlFor="financial-date-from" className="text-xs text-muted-foreground">
                   De
@@ -1072,6 +1087,16 @@ const success = await addFinancialRecord(payload);
                     setPage(1);
                   }}
                 />
+              </div>
+              <div className="flex items-end">
+                <Button
+                  type="button"
+                  variant={isTodayFilter ? "default" : "outline"}
+                  className="w-full sm:w-auto"
+                  onClick={applyTodayFilter}
+                >
+                  Hoje
+                </Button>
               </div>
             </div>
           </div>

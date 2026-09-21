@@ -11,6 +11,7 @@ const urlBase64ToUint8Array = (base64String: string) => {
 
 export const isPushSupported = () =>
   typeof window !== "undefined" &&
+  process.env.NODE_ENV === "production" &&
   "serviceWorker" in navigator &&
   "PushManager" in window &&
   "Notification" in window;

@@ -18,6 +18,12 @@ import {
   getAppointmentServiceLabel,
   isResponsibleMeeting,
 } from "@/utils/appointments";
+import {
+  cleanAppointmentNotes,
+  hasInternalRecurrenceNote,
+  parseAppointmentNotes,
+  RECURRENCE_OVERRIDE_NOTE_PREFIX,
+} from "@/utils/appointmentNotes";
 
 /* ======================================================
    TIPOS (ALINHADOS AO BANCO REAL)
@@ -71,6 +77,9 @@ export interface Appointment {
   is_virtual?: boolean;
   is_professional_meeting?: boolean;
   recurrence_source_id?: string;
+  recurrence_date?: string;
+  is_recurring_instance?: boolean;
+  is_recurring_override?: boolean;
 }
 
 export interface AppointmentRecurrence {
@@ -183,34 +192,226 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
+const CACHE_KEY = "neuro-app-cache-v1";
+const CACHE_METADATA_VERSION = 2;
+const CACHE_DB_NAME = "neuro-integrar-cache";
+const CACHE_DB_STORE = "app-cache";
+const CACHE_DB_VERSION = 1;
+const CACHE_DB_SNAPSHOT_KEY = "loadAll";
+
+type AppDataCache = {
+  users: User[];
+  appointments: Appointment[];
+  financialRecords: FinancialRecord[];
+  medicalRecords: MedicalRecord[];
+  recurrences: AppointmentRecurrence[];
+  savedAt: string;
+  version: number;
+};
+
+const safeLocalStorageGet = (key: string) => {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+const safeLocalStorageSet = (key: string, value: string) => {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const safeLocalStorageRemove = (key: string) => {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const safeJsonParse = <T,>(raw: string | null, fallback: T): T => {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+};
+
+const openAppCacheDb = async () => {
+  if (typeof window === "undefined" || !("indexedDB" in window)) return null;
+
+  return new Promise<IDBDatabase | null>((resolve) => {
+    try {
+      const request = window.indexedDB.open(CACHE_DB_NAME, CACHE_DB_VERSION);
+
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(CACHE_DB_STORE)) {
+          db.createObjectStore(CACHE_DB_STORE, { keyPath: "key" });
+        }
+      };
+
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+};
+
+const readAppDataCache = async () => {
+  const db = await openAppCacheDb();
+  if (!db) return null;
+
+  return new Promise<AppDataCache | null>((resolve) => {
+    try {
+      const tx = db.transaction(CACHE_DB_STORE, "readonly");
+      const store = tx.objectStore(CACHE_DB_STORE);
+      const request = store.get(CACHE_DB_SNAPSHOT_KEY);
+
+      request.onsuccess = () => {
+        const payload = request.result?.payload;
+        resolve(payload && typeof payload === "object" ? (payload as AppDataCache) : null);
+      };
+      request.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+      tx.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+};
+
+const writeAppDataCache = async (payload: AppDataCache) => {
+  const db = await openAppCacheDb();
+  if (!db) return false;
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      try {
+        db.close();
+      } catch {
+        // non-fatal
+      }
+      resolve(ok);
+    };
+
+    try {
+      const tx = db.transaction(CACHE_DB_STORE, "readwrite");
+      const store = tx.objectStore(CACHE_DB_STORE);
+      store.put({ key: CACHE_DB_SNAPSHOT_KEY, payload });
+      tx.oncomplete = () => finish(true);
+      tx.onerror = () => finish(false);
+      tx.onabort = () => finish(false);
+    } catch {
+      finish(false);
+    }
+  });
+};
+
+const writeCacheMetadata = (savedAt: string) => {
+  safeLocalStorageRemove(CACHE_KEY);
+  safeLocalStorageSet(
+    CACHE_KEY,
+    JSON.stringify({
+      version: CACHE_METADATA_VERSION,
+      storage: "indexeddb",
+      savedAt,
+    })
+  );
+};
+
+const cacheAppData = async (payload: Omit<AppDataCache, "version">) => {
+  const cachePayload: AppDataCache = {
+    ...payload,
+    version: CACHE_METADATA_VERSION,
+  };
+
+  const saved = await writeAppDataCache(cachePayload);
+  if (saved) {
+    writeCacheMetadata(cachePayload.savedAt);
+  } else {
+    safeLocalStorageRemove(CACHE_KEY);
+  }
+
+  return saved;
+};
+
+const patchAppointmentInOfflineCache = async (
+  appointmentId: string,
+  patch: Partial<Appointment>
+) => {
+  try {
+    const cached = await readAppDataCache();
+    const cachedAppointments = Array.isArray(cached?.appointments)
+      ? cached.appointments
+      : [];
+    if (!cached || !cachedAppointments.length) return;
+
+    const allowedPatch: Record<string, any> = {};
+    [
+      "patient_id",
+      "doctor_id",
+      "date",
+      "time",
+      "status",
+      "type",
+      "notes",
+      "price",
+      "is_fixed",
+      "is_professional_meeting",
+    ].forEach((key) => {
+      if ((patch as any)[key] !== undefined) {
+        allowedPatch[key] = (patch as any)[key];
+      }
+    });
+    if (Object.keys(allowedPatch).length === 0) return;
+
+    const savedAt = new Date().toISOString();
+    await cacheAppData({
+      ...cached,
+      appointments: cachedAppointments.map((apt) =>
+        apt?.id === appointmentId ? { ...apt, ...allowedPatch } : apt
+      ),
+      savedAt,
+    });
+  } catch {
+    // non-fatal
+  }
+};
+
 /* ======================================================
    PROVIDER
 ====================================================== */
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const RECURRENCE_OVERRIDE_NOTE_PREFIX = "__recurrence_override__:";
-  const RECURRENCE_INSTANCE_NOTE_PREFIX = "__recurrence_instance__:";
   const isInternalRecurrenceNote = (notes?: string | null) => {
-    const note = String(notes || "");
-    return (
-      note.startsWith(RECURRENCE_OVERRIDE_NOTE_PREFIX) ||
-      note.startsWith(RECURRENCE_INSTANCE_NOTE_PREFIX)
-    );
+    return hasInternalRecurrenceNote(notes);
   };
   const buildRecurrenceInstanceNote = (
-    sourceId: string,
-    date: string,
+    _sourceId: string,
+    _date: string,
     notes?: string | null
-  ) => {
-    const publicNotes = String(notes || "").trim();
-    const marker = `${RECURRENCE_INSTANCE_NOTE_PREFIX}${JSON.stringify({
-      source_id: sourceId,
-      date,
-    })}`;
-    return publicNotes ? `${marker}\n${publicNotes}` : marker;
-  };
+  ) => cleanAppointmentNotes(notes) || null;
   const pendingStatusRef = React.useRef<"agendado" | "pendente">("agendado");
-  const CACHE_KEY = "neuro-app-cache-v1";
   const [users, setUsers] = useState<User[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [recurrences, setRecurrences] = useState<AppointmentRecurrence[]>([]);
@@ -229,6 +430,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const usersRef = React.useRef<User[]>([]);
   const appointmentsRef = React.useRef<Appointment[]>([]);
   const optimisticPendingRef = React.useRef<Map<string, number>>(new Map());
+  const financialRecoveryRef = React.useRef(false);
   const isLoadingAllRef = React.useRef(false);
   const pendingLoadAllRef = React.useRef(false);
   const isLoadingAppointmentsOnlyRef = React.useRef(false);
@@ -248,8 +450,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const raw = localStorage.getItem(SERVICES_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
+      const parsed = safeJsonParse<any[]>(safeLocalStorageGet(SERVICES_KEY), []);
       const list: Service[] = (Array.isArray(parsed) ? parsed : []).map((s: any) => ({
         id: String(s.id || crypto.randomUUID()),
         name: String(s.name || "Serviço"),
@@ -283,7 +484,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       setServices(withDefaults);
       if (!hasReuniaoPais) {
-        localStorage.setItem(SERVICES_KEY, JSON.stringify(withDefaults));
+        safeLocalStorageSet(SERVICES_KEY, JSON.stringify(withDefaults));
       }
     } catch {
       // non-fatal
@@ -319,6 +520,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const getUserById = (id?: string | null) =>
     id ? users.find((u) => u.id === id) : undefined;
+
+  const toPositiveMoney = (value: unknown) => {
+    if (typeof value === "number") {
+      return Number.isFinite(value) && value > 0 ? value : 0;
+    }
+
+    const raw = String(value ?? "").trim();
+    if (!raw) return 0;
+
+    const normalized = raw
+      .replace(/[^\d,.-]/g, "")
+      .replace(/\.(?=\d{3}(?:\D|$))/g, "")
+      .replace(",", ".");
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  };
+
+  const getPatientAppointmentPrice = (
+    patientId?: string | null,
+    fallback = 0
+  ) => {
+    const patient = getUserById(patientId);
+    const patientPrice = toPositiveMoney(patient?.valor_mensal);
+    if (patientPrice > 0) return patientPrice;
+    return toPositiveMoney(fallback);
+  };
+
+  const resolvePatientAppointmentPrice = async (
+    patientId?: string | null,
+    fallback = 0
+  ) => {
+    const localPrice = getPatientAppointmentPrice(patientId, fallback);
+    if (localPrice > 0 || !patientId) return localPrice;
+
+    const { data: patientRow, error } = await supabase
+      .from("patients")
+      .select("valor_mensal")
+      .eq("user_id", patientId)
+      .maybeSingle();
+
+    if (error) {
+      console.warn(
+        "resolvePatientAppointmentPrice non-fatal:",
+        error?.message || error
+      );
+      return toPositiveMoney(fallback);
+    }
+
+    const dbPrice = toPositiveMoney((patientRow as any)?.valor_mensal);
+    return dbPrice > 0 ? dbPrice : toPositiveMoney(fallback);
+  };
 
   const getUsersByIds = (ids: string[] = []) =>
     ids.map((id) => getUserById(id)).filter(Boolean) as User[];
@@ -409,11 +661,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     const rows = allRows.filter((apt: any) => {
-      const note = String(apt?.notes || "");
-      return (
-        !note.startsWith(RECURRENCE_OVERRIDE_NOTE_PREFIX) &&
-        !note.startsWith(RECURRENCE_INSTANCE_NOTE_PREFIX)
-      );
+      return !hasInternalRecurrenceNote(apt?.notes);
     });
 
     const groups = new Map<string, any[]>();
@@ -491,9 +739,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     status?: AppointmentStatus | string | null
   ): FinancialRecord["status"] => {
     if (status === "cancelado") return "cancelado";
-    if (status === "realizado" || status === "confirmado") return "pago";
     return "pendente";
   };
+
+  const shouldHaveAppointmentFinancialRecord = (
+    status?: AppointmentStatus | string | null
+  ) => status === "confirmado" || status === "realizado";
 
   const buildAppointmentFinancialPayload = async (
     appointment: Partial<Appointment> & { id: string }
@@ -516,9 +767,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ? ` | Responsavel: ${responsibleName}`
       : "";
 
+    const appointmentAmount =
+      toPositiveMoney(appointment.price) ||
+      (await resolvePatientAppointmentPrice(appointment.patient_id, 0));
+
     return {
       type: "receita",
-      amount: Number(appointment.price) || 0,
+      amount: appointmentAmount,
       description: `${subjectLabel}: ${
         appointment.type || "Atendimento"
       } | Paciente: ${patientName}${responsibleLabel}`,
@@ -538,6 +793,143 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return [...list, ...prev.filter((row) => !changedIds.has(row.id))];
     });
   }, []);
+
+  const syncAppointmentFinancialRecord = async (
+    appointment: Partial<Appointment> & { id: string }
+  ) => {
+    if (!appointment?.id) return;
+
+    const { data: existingRows, error: existingError } = await supabase
+      .from("financial_records")
+      .select("*")
+      .eq("appointment_id", appointment.id)
+      .order("created_at", { ascending: true });
+
+    if (existingError) throw existingError;
+
+    const rows = (existingRows || []) as FinancialRecord[];
+    const mutableRows = rows.filter((row) => row.status !== "pago");
+    const paidRows = rows.filter((row) => row.status === "pago");
+
+    if (appointment.status === "cancelado") {
+      if (!mutableRows.length) return;
+
+      const { data: cancelledRows, error } = await supabase
+        .from("financial_records")
+        .update({ status: "cancelado" })
+        .in(
+          "id",
+          mutableRows.map((row) => row.id)
+        )
+        .select("*");
+
+      if (error) throw error;
+      applyFinancialRows(cancelledRows as FinancialRecord[]);
+      return;
+    }
+
+    if (!shouldHaveAppointmentFinancialRecord(appointment.status)) {
+      if (!mutableRows.length) return;
+
+      const { data: cancelledRows, error } = await supabase
+        .from("financial_records")
+        .update({ status: "cancelado" })
+        .in(
+          "id",
+          mutableRows.map((row) => row.id)
+        )
+        .select("*");
+
+      if (error) throw error;
+      applyFinancialRows(cancelledRows as FinancialRecord[]);
+      return;
+    }
+
+    const amount =
+      toPositiveMoney(appointment.price) ||
+      (await resolvePatientAppointmentPrice(appointment.patient_id, 0));
+
+    if (amount <= 0) {
+      if (!mutableRows.length) return;
+
+      const { data: cancelledRows, error } = await supabase
+        .from("financial_records")
+        .update({ status: "cancelado" })
+        .in(
+          "id",
+          mutableRows.map((row) => row.id)
+        )
+        .select("*");
+
+      if (error) throw error;
+      applyFinancialRows(cancelledRows as FinancialRecord[]);
+      return;
+    }
+
+    if (toPositiveMoney(appointment.price) <= 0) {
+      await supabase
+        .from("appointments")
+        .update({ price: amount })
+        .eq("id", appointment.id);
+    }
+
+    const financialPayload = await buildAppointmentFinancialPayload({
+      ...appointment,
+      price: amount,
+      status: "confirmado",
+    });
+
+    const patch: Record<string, any> = {
+      type: financialPayload.type,
+      amount,
+      description: financialPayload.description,
+      category: financialPayload.category,
+      date: financialPayload.date,
+      status: "pendente",
+      appointment_id: appointment.id,
+    };
+
+    if (mutableRows.length) {
+      const primaryRow = mutableRows[0];
+      const duplicateRows = mutableRows.slice(1);
+
+      const { data: updatedRecord, error } = await supabase
+        .from("financial_records")
+        .update(patch)
+        .eq("id", primaryRow.id)
+        .select("*")
+        .single();
+
+      if (error) throw error;
+      applyFinancialRows(updatedRecord as FinancialRecord);
+
+      if (duplicateRows.length) {
+        const { data: cancelledDuplicates, error: dupError } = await supabase
+          .from("financial_records")
+          .update({ status: "cancelado" })
+          .in(
+            "id",
+            duplicateRows.map((row) => row.id)
+          )
+          .select("*");
+
+        if (dupError) throw dupError;
+        applyFinancialRows(cancelledDuplicates as FinancialRecord[]);
+      }
+      return;
+    }
+
+    if (paidRows.length) return;
+
+    const { data: insertedRecord, error } = await supabase
+      .from("financial_records")
+      .insert([patch])
+      .select("*")
+      .single();
+
+    if (error) throw error;
+    applyFinancialRows(insertedRecord as FinancialRecord);
+  };
 
   const getPatientDailySummary = (
     patientId: string,
@@ -732,7 +1124,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    if (localStorage.getItem("whatsapp-auto") !== "1") {
+    if (safeLocalStorageGet("whatsapp-auto") !== "1") {
       return;
     }
 
@@ -800,10 +1192,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const normalizeAppointment = (apt: any): Appointment => {
     const patientRel = apt.appointment_patients ?? [];
     const doctorRel = apt.appointment_doctors ?? [];
+    const parsedNotes = parseAppointmentNotes(apt.notes);
 
     return {
       ...apt,
       time: normalizeTimeToHHMM(apt.time),
+      notes: parsedNotes.publicNotes || null,
       patient_ids: uniq([
         apt.patient_id,
         ...patientRel.map((p: any) => p.patient_id),
@@ -812,6 +1206,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         apt.doctor_id,
         ...doctorRel.map((d: any) => d.doctor_id),
       ]),
+      recurrence_source_id:
+        apt.recurrence_source_id || parsedNotes.recurrenceSourceId,
+      recurrence_date: apt.recurrence_date || parsedNotes.recurrenceDate,
+      is_recurring_instance:
+        apt.is_recurring_instance === true || parsedNotes.isRecurringInstance,
+      is_recurring_override:
+        apt.is_recurring_override === true || parsedNotes.isRecurrenceOverride,
     };
   };
 
@@ -844,8 +1245,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const expandWeeklyAppointments = (base: Appointment[]) => {
     const isRecurrenceOverride = (apt: Appointment) =>
-      typeof apt.notes === "string" &&
-      apt.notes.startsWith(RECURRENCE_OVERRIDE_NOTE_PREFIX);
+      apt.is_recurring_override === true || isInternalRecurrenceNote(apt.notes);
 
     const today = toDateOnly(new Date());
     const fixedEnd = parseDate(RECURRING_END_DATE);
@@ -882,6 +1282,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             nextDate >= PENDING_STATUS_START_DATE ? "pendente" : apt.status,
           is_virtual: true,
           recurrence_source_id: apt.id,
+          recurrence_date: nextDate,
+          is_recurring_instance: true,
           is_fixed: true,
         });
       }
@@ -1056,44 +1458,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // garante sempre array
       setServices((prev) => (Array.isArray(prev) ? prev : []));
 
-      if (typeof window !== "undefined") {
-        const cachePayload = {
+      try {
+        await cacheAppData({
           users: patientProfilesRes.error ? usersRes.data ?? [] : usersWithResponsibles,
           appointments: allAppointmentsRows ?? [],
           financialRecords: finRes.error ? [] : finRes.data ?? [],
           medicalRecords: medRes.error ? [] : medRes.data ?? [],
           recurrences: recRes.error ? [] : recRes.data ?? [],
-          services: [],
           savedAt: new Date().toISOString(),
-        };
-        localStorage.setItem(CACHE_KEY, JSON.stringify(cachePayload));
+        });
+      } catch (cacheErr: any) {
+        console.warn("loadAll cache non-fatal:", cacheErr?.message || cacheErr);
       }
     } catch (err: any) {
       console.error("loadAll error:", err?.message || err);
-      if (typeof window !== "undefined") {
-        try {
-          const cachedRaw = localStorage.getItem(CACHE_KEY);
-          const hasLiveState =
-            usersRef.current.length > 0 || appointmentsRef.current.length > 0;
+      const hasLiveState =
+        usersRef.current.length > 0 || appointmentsRef.current.length > 0;
 
-          if (cachedRaw && !hasLiveState) {
-            const cached = JSON.parse(cachedRaw);
-            setUsers(cached.users ?? []);
-            applyAppointmentsRows(cached.appointments ?? []);
-            setFinancialRecords(cached.financialRecords ?? []);
-            setMedicalRecords(cached.medicalRecords ?? []);
-            setRecurrences(cached.recurrences ?? []);
-            setServices(Array.isArray(cached.services) ? cached.services : []);
-            setError("Modo offline: dados carregados do cache");
-          } else {
-            setError(err?.message || "Erro ao carregar dados");
-          }
-        } catch {
-          setError(err?.message || "Erro ao carregar dados");
+      if (!hasLiveState) {
+        const cached = await readAppDataCache();
+        if (cached) {
+          setUsers(Array.isArray(cached.users) ? cached.users : []);
+          applyAppointmentsRows(
+            Array.isArray(cached.appointments) ? cached.appointments : []
+          );
+          setFinancialRecords(
+            Array.isArray(cached.financialRecords) ? cached.financialRecords : []
+          );
+          setMedicalRecords(
+            Array.isArray(cached.medicalRecords) ? cached.medicalRecords : []
+          );
+          setRecurrences(Array.isArray(cached.recurrences) ? cached.recurrences : []);
+          setError("Modo offline: dados carregados do cache");
+          return;
         }
-      } else {
-        setError(err?.message || "Erro ao carregar dados");
       }
+
+      setError(err?.message || "Erro ao carregar dados");
     } finally {
       if (!coreLoaded) setLoading(false);
     }
@@ -1118,50 +1519,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const patchAppointmentInCache = useCallback(
     (appointmentId: string, patch: Partial<Appointment>) => {
-      if (typeof window === "undefined") return;
-      try {
-        const cachedRaw = localStorage.getItem(CACHE_KEY);
-        if (!cachedRaw) return;
-        const cached = JSON.parse(cachedRaw);
-        const cachedAppointments = Array.isArray(cached?.appointments)
-          ? cached.appointments
-          : [];
-        const allowedPatch: Record<string, any> = {};
-        [
-          "patient_id",
-          "doctor_id",
-          "date",
-          "time",
-          "status",
-          "type",
-          "notes",
-          "price",
-          "is_fixed",
-          "is_professional_meeting",
-        ].forEach((key) => {
-          if ((patch as any)[key] !== undefined) {
-            allowedPatch[key] = (patch as any)[key];
-          }
-        });
-        if (Object.keys(allowedPatch).length === 0) return;
-
-        const nextAppointments = cachedAppointments.map((apt: any) =>
-          apt?.id === appointmentId ? { ...apt, ...allowedPatch } : apt
-        );
-
-        localStorage.setItem(
-          CACHE_KEY,
-          JSON.stringify({
-            ...(cached || {}),
-            appointments: nextAppointments,
-            savedAt: new Date().toISOString(),
-          })
-        );
-      } catch {
-        // non-fatal
-      }
+      void patchAppointmentInOfflineCache(appointmentId, patch);
     },
-    [CACHE_KEY]
+    []
   );
 
   const refreshInBackground = useCallback(() => {
@@ -1183,21 +1543,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const allAppointmentsRows = await fetchAllAppointments();
         if (Array.isArray(allAppointmentsRows)) {
           applyAppointmentsRows(allAppointmentsRows);
-          if (typeof window !== "undefined") {
-            try {
-              const cachedRaw = localStorage.getItem(CACHE_KEY);
-              const cached = cachedRaw ? JSON.parse(cachedRaw) : {};
-              localStorage.setItem(
-                CACHE_KEY,
-                JSON.stringify({
-                  ...(cached || {}),
-                  appointments: allAppointmentsRows,
-                  savedAt: new Date().toISOString(),
-                })
-              );
-            } catch {
-              // non-fatal
+          try {
+            const cached = await readAppDataCache();
+            if (cached) {
+              await cacheAppData({
+                ...cached,
+                appointments: allAppointmentsRows,
+                savedAt: new Date().toISOString(),
+              });
             }
+          } catch (cacheErr: any) {
+            console.warn(
+              "loadAppointmentsOnly cache non-fatal:",
+              cacheErr?.message || cacheErr
+            );
           }
         }
       } while (pendingAppointmentsOnlyRef.current);
@@ -1230,26 +1589,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (usersRef.current.length > 0 || appointmentsRef.current.length > 0) return;
-    try {
-      const cachedRaw = localStorage.getItem(CACHE_KEY);
-      if (!cachedRaw) return;
-      const cached = JSON.parse(cachedRaw);
-      if (!cached) return;
 
-      const cachedUsers = Array.isArray(cached.users) ? cached.users : [];
-      const cachedAppointments = Array.isArray(cached.appointments) ? cached.appointments : [];
+    let cancelled = false;
+    void (async () => {
+      try {
+        const cached = await readAppDataCache();
+        if (cancelled || !cached) return;
 
-      if (cachedUsers.length) setUsers(cachedUsers);
-      if (cachedAppointments.length) {
-        applyAppointmentsRows(cachedAppointments);
+        const cachedUsers = Array.isArray(cached.users) ? cached.users : [];
+        const cachedAppointments = Array.isArray(cached.appointments)
+          ? cached.appointments
+          : [];
+
+        if (cachedUsers.length) setUsers(cachedUsers);
+        if (cachedAppointments.length) {
+          applyAppointmentsRows(cachedAppointments);
+        }
+        setFinancialRecords(
+          Array.isArray(cached.financialRecords) ? cached.financialRecords : []
+        );
+        setMedicalRecords(
+          Array.isArray(cached.medicalRecords) ? cached.medicalRecords : []
+        );
+        setRecurrences(Array.isArray(cached.recurrences) ? cached.recurrences : []);
+      } catch (err: any) {
+        console.warn("cache hydrate non-fatal:", err?.message || err);
       }
-      setFinancialRecords(Array.isArray(cached.financialRecords) ? cached.financialRecords : []);
-      setMedicalRecords(Array.isArray(cached.medicalRecords) ? cached.medicalRecords : []);
-      setRecurrences(Array.isArray(cached.recurrences) ? cached.recurrences : []);
-      setServices(Array.isArray(cached.services) ? cached.services : []);
-    } catch (err: any) {
-      console.warn("cache hydrate non-fatal:", err?.message || err);
-    }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [applyAppointmentsRows]);
 
   useEffect(() => {
@@ -1259,10 +1629,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const clearedKey = "justifications-cleared";
-    if (localStorage.getItem(clearedKey) === "1") return;
-    localStorage.removeItem("doctor-justifications");
-    localStorage.removeItem("scheduler-notifications");
-    localStorage.setItem(clearedKey, "1");
+    if (safeLocalStorageGet(clearedKey) === "1") return;
+    safeLocalStorageRemove("doctor-justifications");
+    safeLocalStorageRemove("scheduler-notifications");
+    safeLocalStorageSet(clearedKey, "1");
   }, []);
 
   useEffect(() => {
@@ -1270,7 +1640,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (loading) return;
 
     const recoveryKey = "recovery-recurring-overrides-v1";
-    if (localStorage.getItem(recoveryKey) === "1") return;
+    if (safeLocalStorageGet(recoveryKey) === "1") return;
 
     const runRecovery = async () => {
       try {
@@ -1283,7 +1653,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const ids = (blockedRows || []).map((r: any) => r.id).filter(Boolean);
 
         if (!ids.length) {
-          localStorage.setItem(recoveryKey, "1");
+          safeLocalStorageSet(recoveryKey, "1");
           return;
         }
 
@@ -1304,7 +1674,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (aptErr) throw aptErr;
         }
 
-        localStorage.setItem(recoveryKey, "1");
+        safeLocalStorageSet(recoveryKey, "1");
         await loadAll();
         toast.success(`Recuperação concluída: ${ids.length} bloqueios removidos.`);
       } catch (err: any) {
@@ -1321,12 +1691,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (loading) return;
 
     const dedupeKey = "appointments-dedupe-v3";
-    if (localStorage.getItem(dedupeKey) === "1") return;
+    if (safeLocalStorageGet(dedupeKey) === "1") return;
 
     const run = async () => {
       try {
         const removed = await removeDuplicateAppointments();
-        localStorage.setItem(dedupeKey, "1");
+        safeLocalStorageSet(dedupeKey, "1");
         if (removed > 0) {
           await loadAll();
           toast.success(`${removed} agendamento(s) duplicado(s) removido(s).`);
@@ -1341,22 +1711,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [loading, loadAll]);
 
   useEffect(() => {
+    if (loading) return;
+    if (financialRecoveryRef.current) return;
+
+    const eligibleAppointments = appointmentsRef.current.filter(
+      (apt) =>
+        !apt.is_virtual &&
+        !String(apt.id || "").includes("::") &&
+        shouldHaveAppointmentFinancialRecord(apt.status)
+    );
+
+    if (!eligibleAppointments.length) return;
+    financialRecoveryRef.current = true;
+
+    const run = async () => {
+      for (const appointment of eligibleAppointments) {
+        try {
+          await syncAppointmentFinancialRecord(appointment);
+        } catch (err: any) {
+          console.warn(
+            "financial recovery non-fatal:",
+            appointment.id,
+            err?.message || err
+          );
+        }
+      }
+      refreshInBackground();
+    };
+
+    run();
+  }, [loading, refreshInBackground]);
+
+  useEffect(() => {
     if (typeof window === "undefined") return;
     if (loading) return;
 
     const migrationKey = "force-pending-from-2026-07-10-v1";
-    if (localStorage.getItem(migrationKey) === "1") return;
+    if (safeLocalStorageGet(migrationKey) === "1") return;
     // Migração de dados: só executa quando habilitada manualmente.
     const enableMigrationKey = "force-pending-from-2026-07-10-enabled";
-    if (localStorage.getItem(enableMigrationKey) !== "1") {
-      localStorage.setItem(migrationKey, "1");
+    if (safeLocalStorageGet(enableMigrationKey) !== "1") {
+      safeLocalStorageSet(migrationKey, "1");
       return;
     }
 
     const run = async () => {
       try {
         await forceAppointmentsFromStartDateToPending();
-        localStorage.setItem(migrationKey, "1");
+        safeLocalStorageSet(migrationKey, "1");
         await loadAll();
         toast.success("Agendamentos de 10/07/2026 em diante foram deixados como pendente.");
       } catch (err: any) {
@@ -1545,7 +1947,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createInternalNotification({
           userId: null,
           title: payload.status === "pago" ? "Pagamento confirmado" : "Pagamento pendente",
-          message: `${payload.description} - R$ ${payload.amount.toLocaleString("pt-BR")}`,
+          message: String(payload.description || "Registro financeiro atualizado."),
           type: payload.status === "pago" ? "payment.confirmed" : "payment.pending",
           entity: "financial_records",
         });
@@ -1590,15 +1992,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         Boolean
       );
 
+      const primaryPatientId = data.patient_id || patientIds[0];
+      const rawNotes = data.notes ?? null;
+      const appointmentPrice = await resolvePatientAppointmentPrice(
+        primaryPatientId,
+        data.price
+      );
       const base = {
-        patient_id: data.patient_id || patientIds[0],
+        patient_id: primaryPatientId,
         doctor_id: data.doctor_id || doctorIds[0],
         date: data.date,
         time: normalizeTimeToHHMM(data.time),
         status: normalizeAppointmentStatusForDb(data.status),
         type: data.type,
-        notes: data.notes ?? null,
-        price: Number(data.price) || 0,
+        notes: cleanAppointmentNotes(rawNotes) || null,
+        price: appointmentPrice,
         is_fixed: data.is_fixed === true,
         is_professional_meeting: data.is_professional_meeting === true,
       };
@@ -1630,30 +2038,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       if (!apt) throw insertError;
 
-      const isRecurrenceOverride = isInternalRecurrenceNote(base.notes);
+      const isRecurrenceOverride = isInternalRecurrenceNote(rawNotes);
 
       if (!isRecurrenceOverride) {
-        // cria receita vinculada ao agendamento
-        const financialPayload = await buildAppointmentFinancialPayload({
+        await syncAppointmentFinancialRecord({
           ...base,
+          status: apt.status,
           id: apt.id,
           created_at: apt.created_at,
           patient_ids: patientIds,
           doctor_ids: doctorIds,
         });
-        const { data: financialRecord, error: financialInsertError } = await supabase
-          .from("financial_records")
-          .insert([financialPayload])
-          .select("*")
-          .single();
-        if (financialInsertError) {
-          console.warn(
-            "addAppointment financial_records non-fatal:",
-            financialInsertError?.message || financialInsertError
-          );
-        } else {
-          applyFinancialRows(financialRecord as FinancialRecord);
-        }
       }
 
       // 🔥 salva relações (multi)
@@ -1762,6 +2157,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ? safeData.doctor_id
             : doctorIds[0] || sourceDoctorId;
 
+        const instanceFallbackPrice =
+          safeData.price !== undefined
+            ? Number(safeData.price) || 0
+            : Number(target?.price ?? source?.price) || 0;
+        const instancePrice = await resolvePatientAppointmentPrice(
+          primaryPatientId,
+          instanceFallbackPrice
+        );
         const instanceBase = {
           patient_id: primaryPatientId,
           doctor_id: primaryDoctorId,
@@ -1772,10 +2175,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ),
           type: safeData.type ?? target?.type ?? source?.type ?? "",
           notes: buildRecurrenceInstanceNote(sourceId, sourceDate, safeData.notes),
-          price:
-            safeData.price !== undefined
-              ? Number(safeData.price) || 0
-              : Number(target?.price ?? source?.price) || 0,
+          price: instancePrice,
           is_fixed: false,
           is_professional_meeting:
             safeData.is_professional_meeting ??
@@ -1812,8 +2212,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await trySyncAppointmentPatients(inserted.id, patientIds);
         await trySyncAppointmentDoctors(inserted.id, doctorIds);
 
+        await syncAppointmentFinancialRecord({
+          ...instanceBase,
+          id: inserted.id,
+          created_at: inserted.created_at,
+          patient_ids: patientIds,
+          doctor_ids: doctorIds,
+          status: inserted.status,
+        });
+
         const optimistic = normalizeAppointment({
           ...inserted,
+          recurrence_source_id: sourceId,
+          recurrence_date: sourceDate,
+          is_recurring_instance: true,
           appointment_patients: patientIds.map((patient_id) => ({ patient_id })),
           appointment_doctors: doctorIds.map((doctor_id) => ({ doctor_id })),
         });
@@ -1847,6 +2259,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } = data as any;
 
       const patch: any = { ...rest };
+      if (patch.notes !== undefined) {
+        patch.notes = cleanAppointmentNotes(patch.notes) || null;
+      }
       const desiredStatus =
         patch.status !== undefined
           ? normalizeAppointmentStatusForDb(patch.status)
@@ -1854,6 +2269,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       if (typeof patch.time === "string") {
         patch.time = normalizeTimeToHHMM(patch.time);
+      }
+
+      const effectivePatientId = patch.patient_id ?? previous?.patient_id;
+      if (effectivePatientId && (patch.patient_id !== undefined || patch.price !== undefined)) {
+        const fallbackPrice =
+          patch.price !== undefined
+            ? Number(patch.price) || 0
+            : Number(previous?.price) || 0;
+        patch.price = await resolvePatientAppointmentPrice(
+          effectivePatientId,
+          fallbackPrice
+        );
       }
 
       let updatedRows: Array<{ id: string; status?: AppointmentStatus }> | null =
@@ -1918,8 +2345,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (!sameSlotErr && sameSlotRows?.length) {
             const duplicateIds = sameSlotRows
               .filter((row: any) => {
-                const note = String(row?.notes || "");
-                return !note.startsWith(RECURRENCE_OVERRIDE_NOTE_PREFIX);
+                return !parseAppointmentNotes(row?.notes).isRecurrenceOverride;
               })
               .map((row: any) => row.id)
               .filter(Boolean);
@@ -1967,51 +2393,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           is_professional_meeting:
             patch.is_professional_meeting ?? previous.is_professional_meeting,
         };
-        const financialPayload = await buildAppointmentFinancialPayload(
-          appointmentForFinance
-        );
-        const finUpdate: Record<string, any> = {
-          type: financialPayload.type,
-          amount: financialPayload.amount,
-          description: financialPayload.description,
-          category: financialPayload.category,
-          date: financialPayload.date,
-        };
-        if (patch.status !== undefined) {
-          finUpdate.status = financialPayload.status;
-        }
-
-        const { data: updatedFinancialRows, error: financialUpdateError } =
-          await supabase
-            .from("financial_records")
-            .update(finUpdate)
-            .eq("appointment_id", id)
-            .select("*");
-
-        if (financialUpdateError) {
-          console.warn(
-            "updateAppointment financial_records non-fatal:",
-            financialUpdateError?.message || financialUpdateError
-          );
-        } else if (updatedFinancialRows?.length) {
-          applyFinancialRows(updatedFinancialRows as FinancialRecord[]);
-        } else {
-          const { data: insertedFinancialRecord, error: financialInsertError } =
-            await supabase
-              .from("financial_records")
-              .insert([financialPayload])
-              .select("*")
-              .single();
-
-          if (financialInsertError) {
-            console.warn(
-              "updateAppointment financial_records insert non-fatal:",
-              financialInsertError?.message || financialInsertError
-            );
-          } else {
-            applyFinancialRows(insertedFinancialRecord as FinancialRecord);
-          }
-        }
+        await syncAppointmentFinancialRecord(appointmentForFinance);
       }
 
       if (patientIds) await trySyncAppointmentPatients(id, patientIds);
@@ -2285,7 +2667,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const saveServicesLocal = (list: Service[]) => {
     if (typeof window === "undefined") return;
-    localStorage.setItem(SERVICES_KEY, JSON.stringify(list));
+    safeLocalStorageSet(SERVICES_KEY, JSON.stringify(list));
   };
 
   const addService: AppContextType["addService"] = async (data) => {

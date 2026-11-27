@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { requireRequester, STAFF_ROLES } from "@/lib/serverAuth";
 
 const SETTINGS_ID = "global";
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requireRequester(req);
+  if (auth.error) return auth.error;
   try {
     const supabaseAdmin = getSupabaseAdmin();
     const { data, error } = await supabaseAdmin
@@ -23,6 +26,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const auth = await requireRequester(req, ["admin"]);
+  if (auth.error) return auth.error;
   try {
     const supabaseAdmin = getSupabaseAdmin();
     const body = await req.json();

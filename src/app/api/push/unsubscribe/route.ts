@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { requireRequester } from "@/lib/serverAuth";
 
 export async function POST(req: Request) {
+  const auth = await requireRequester(req);
+  if (auth.error) return auth.error;
   try {
     const supabaseAdmin = getSupabaseAdmin();
     const body = await req.json();

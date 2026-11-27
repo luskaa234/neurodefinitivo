@@ -8,6 +8,8 @@ import React, {
   useCallback,
 } from "react";
 import { supabase } from "@/lib/supabase";
+import { authJson } from "@/lib/authFetch";
+import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { sendPushNotification } from "@/lib/push";
 import { createWhatsAppMessage, type WhatsAppMessageType } from "@/lib/whatsapp";
@@ -339,6 +341,33 @@ const writeCacheMetadata = (savedAt: string) => {
   );
 };
 
+// Dono dos dados guardados no aparelho. Se outra pessoa entrar, o cache é apagado.
+const CACHE_OWNER_KEY = "neuro-app-cache-owner";
+
+const clearAppDataCache = async () => {
+  safeLocalStorageRemove(CACHE_KEY);
+  safeLocalStorageRemove(CACHE_OWNER_KEY);
+  const db = await openAppCacheDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(CACHE_DB_STORE, "readwrite");
+      tx.objectStore(CACHE_DB_STORE).delete(CACHE_DB_SNAPSHOT_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+};
+
 const cacheAppData = async (payload: Omit<AppDataCache, "version">) => {
   const cachePayload: AppDataCache = {
     ...payload,
@@ -412,6 +441,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     notes?: string | null
   ) => cleanAppointmentNotes(notes) || null;
   const pendingStatusRef = React.useRef<"agendado" | "pendente">("agendado");
+  const { user: authUser, isLoading: authLoading } = useAuth();
+  const authUserId = authUser?.id ?? null;
   const [users, setUsers] = useState<User[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [recurrences, setRecurrences] = useState<AppointmentRecurrence[]>([]);
@@ -1588,6 +1619,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (!authUserId) return;
+    if (safeLocalStorageGet(CACHE_OWNER_KEY) !== authUserId) return;
     if (usersRef.current.length > 0 || appointmentsRef.current.length > 0) return;
 
     let cancelled = false;
@@ -1620,11 +1653,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [applyAppointmentsRows]);
+  }, [applyAppointmentsRows, authUserId]);
 
+  // Carrega os dados só depois do login (o banco não entrega nada sem login)
+  // e limpa tudo ao sair ou quando outra pessoa entra no mesmo aparelho.
   useEffect(() => {
+    if (authLoading) return;
+
+    if (!authUserId) {
+      setUsers([]);
+      applyAppointmentsRows([]);
+      setFinancialRecords([]);
+      setMedicalRecords([]);
+      setRecurrences([]);
+      void clearAppDataCache();
+      return;
+    }
+
+    if (safeLocalStorageGet(CACHE_OWNER_KEY) !== authUserId) {
+      setUsers([]);
+      applyAppointmentsRows([]);
+      setFinancialRecords([]);
+      setMedicalRecords([]);
+      setRecurrences([]);
+      void clearAppDataCache().then(() => {
+        safeLocalStorageSet(CACHE_OWNER_KEY, authUserId);
+        refreshInBackground();
+      });
+      return;
+    }
+
     refreshInBackground();
-  }, [refreshInBackground]);
+  }, [authLoading, authUserId, applyAppointmentsRows, refreshInBackground]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1916,8 +1976,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const { password: dataPassword, ...rest } = data as any;
       const payload = { ...rest };
-      void dataPassword;
-      void password;
+      const loginPassword = String(password || dataPassword || "").trim();
+
+      // Com senha: cria o login no servidor (senha guardada de forma segura).
+      if (loginPassword) {
+        await authJson("/api/users", {
+          method: "POST",
+          body: JSON.stringify({ ...payload, password: loginPassword }),
+        });
+        await loadAll();
+        return true;
+      }
 
       const { data: created, error } = await supabase
         .from("users")
@@ -1963,6 +2032,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const deleteUser: AppContextType["deleteUser"] = async (id) => {
     try {
+      // Remove primeiro o acesso (login) no servidor.
+      await authJson(`/api/users/${id}`, { method: "DELETE" });
+
       await supabase.from("appointment_patients").delete().eq("patient_id", id);
       await supabase.from("appointment_doctors").delete().eq("doctor_id", id);
       await supabase.from("appointments").delete().eq("patient_id", id);

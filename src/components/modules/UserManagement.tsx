@@ -54,6 +54,7 @@ import {
 import { useApp } from "@/contexts/AppContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/lib/supabase";
+import { authJson } from "@/lib/authFetch";
 import { User } from "@/types";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -298,15 +299,18 @@ export function UserManagement() {
         specialty: "",
       } as any;
 
-      // Tenta enviar senha também; se sua addUser não aceitar senha, ajuste lá.
+      // Cria o login no servidor (senha guardada de forma segura).
       let ok = false;
       try {
-        // @ts-ignore - chamada flexível para diferentes assinaturas
-        ok = await addUser(newUser, password);
-      } catch {
-        // tenta sem senha
-        // @ts-ignore
-        ok = await addUser(newUser);
+        await authJson("/api/users", {
+          method: "POST",
+          body: JSON.stringify({ ...newUser, password }),
+        });
+        ok = true;
+        await reloadAll();
+      } catch (err: any) {
+        toast.error(err?.message || "Falha ao criar usuário.");
+        return;
       }
 
       if (ok) {
@@ -353,14 +357,29 @@ export function UserManagement() {
         is_active: data.is_active,
       } as any;
 
-      if (data.password && data.password.trim() !== "") {
-        (payload as any).password = data.password;
-      }
+      const newPassword = data.password && data.password.trim() !== "" ? data.password.trim() : "";
+      const emailChanged = !!data.email && data.email.trim().toLowerCase() !== String(editingUser.email || "").toLowerCase();
 
       const { error } = await supabase.from("users").update(payload).eq("id", editingUser.id);
       if (error) {
         toast.error("Falha ao atualizar usuário.");
         return;
+      }
+
+      // Senha e e-mail de acesso mudam no servidor.
+      if (newPassword || emailChanged) {
+        try {
+          await authJson(`/api/users/${editingUser.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              password: newPassword || undefined,
+              email: emailChanged ? data.email!.trim() : undefined,
+            }),
+          });
+        } catch (err: any) {
+          toast.error(err?.message || "Dados salvos, mas a senha/e-mail de acesso não foi alterado.");
+          return;
+        }
       }
       toast.success("Usuário atualizado com sucesso!");
       setIsEditOpen(false);
@@ -404,6 +423,13 @@ export function UserManagement() {
 
       if ((asPatient && asPatient.length > 0) || (asDoctor && asDoctor.length > 0)) {
         toast.error("Não é possível excluir: usuário possui agendamentos.");
+        return;
+      }
+
+      try {
+        await authJson(`/api/users/${id}`, { method: "DELETE" });
+      } catch (err: any) {
+        toast.error(err?.message || "Erro ao remover o acesso do usuário.");
         return;
       }
 
@@ -656,28 +682,10 @@ export function UserManagement() {
 
               <div className="flex items-center gap-2">
                 <div className="flex-1">
-                  <p className="text-sm"><b>Senha:</b> {showViewPassword ? (selectedUser.password || "Sem senha") : "••••••••"}</p>
-                  <p className="text-xs text-gray-500">Disponível apenas para perfis autorizados.</p>
+                  <p className="text-sm"><b>Senha:</b> ••••••••</p>
+                  <p className="text-xs text-gray-500">A senha fica guardada de forma segura e ninguém consegue vê-la. Para trocar, use Editar.</p>
                 </div>
 
-                <div className="flex flex-col gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setShowViewPassword((s) => !s)}
-                    title={showViewPassword ? "Ocultar senha" : "Ver senha"}
-                  >
-                    {showViewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => copyToClipboard(selectedUser.password || "", "Senha copiada")}
-                    title="Copiar senha"
-                  >
-                    <Clipboard className="h-4 w-4" />
-                  </Button>
-                </div>
               </div>
 
               <p className="text-sm"><b>Criado em:</b> {selectedUser.created_at ? formatDateBR(selectedUser.created_at) : "-"}</p>

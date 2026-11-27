@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 const urlBase64ToUint8Array = (base64String: string) => {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -148,7 +149,7 @@ export const subscribeToPush = async (userId?: string) => {
 
   try {
     const res = await withTimeout(
-      fetch("/api/push/subscribe", {
+      authFetch("/api/push/subscribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -178,7 +179,7 @@ export const unsubscribeFromPush = async () => {
   if (!subscription) return { ok: true };
 
   try {
-    await fetch("/api/push/unsubscribe", {
+    await authFetch("/api/push/unsubscribe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ endpoint: subscription.endpoint }),
@@ -209,7 +210,7 @@ export const sendPushNotification = async (payload: {
 }) => {
   if (typeof window === "undefined") return;
   try {
-    await fetch("/api/push/send", {
+    await authFetch("/api/push/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

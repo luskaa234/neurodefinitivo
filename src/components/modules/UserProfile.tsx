@@ -22,6 +22,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
+import { supabase } from "@/lib/supabase";
 
 const profileSchema = z.object({
   name: z.string().min(1, 'Nome é obrigatório'),
@@ -69,30 +70,35 @@ export function UserProfile() {
     }
   }, [user, setValue]);
 
-  const generatePassword = () => {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@#$%';
-    return Array.from({ length: 10 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-  };
-
   const onSubmit = async (data: ProfileFormData) => {
     if (!user) return;
 
-    let newPassword = data.password;
-    if (!newPassword) {
-      newPassword = generatePassword();
-      data.password = newPassword;
+    // A senha só muda se for digitada; troca direto no login seguro.
+    const newPassword = (data.password || '').trim();
+    const { password: _ignored, ...profileData } = data;
+    void _ignored;
+
+    if (newPassword) {
+      if (newPassword.length < 6) {
+        toast.error('A senha precisa ter pelo menos 6 caracteres.');
+        return;
+      }
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        toast.error('Não foi possível trocar a senha: ' + error.message);
+        return;
+      }
     }
 
-    const success = await updateUser(user.id, data);
+    const success = await updateUser(user.id, profileData);
 
     if (success) {
       setIsEditing(false);
-      setGeneratedPassword(newPassword);
-      setIsLoginInfoDialogOpen(true);
-
+      if (newPassword) {
+        setGeneratedPassword(newPassword);
+        setIsLoginInfoDialogOpen(true);
+      }
       toast.success('Perfil atualizado com sucesso!');
-      const updatedUser = { ...user, ...data };
-      localStorage.setItem('neuro-integrar-user', JSON.stringify(updatedUser));
     }
   };
 
@@ -169,14 +175,14 @@ export function UserProfile() {
               <DialogHeader>
                 <DialogTitle>Alterar Senha</DialogTitle>
                 <DialogDescription>
-                  Uma nova senha será gerada automaticamente e exibida abaixo.
+                  Digite a nova senha (mínimo de 6 caracteres).
                 </DialogDescription>
               </DialogHeader>
 
               <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
                 <div className="space-y-2">
-                  <Label>Nova Senha (deixe vazio para gerar automaticamente)</Label>
-                  <Input type="text" placeholder="Digite ou deixe em branco" {...register('password')} />
+                  <Label>Nova Senha</Label>
+                  <Input type="text" placeholder="Digite a nova senha" {...register('password')} />
                 </div>
 
                 <div className="flex justify-end">

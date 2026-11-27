@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { authJson } from "@/lib/authFetch";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 
@@ -38,57 +39,64 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const router = useRouter();
 
+  // Carrega a ficha (public.users) de quem está logado no Supabase Auth.
+  const loadProfile = async (authUserId: string): Promise<User | null> => {
+    const { data, error } = await supabase
+      .from("users")
+      .select("*")
+      .eq("id", authUserId)
+      .maybeSingle();
+    if (error || !data) return null;
+    const { password: _ignored, ...profile } = data as User;
+    void _ignored;
+    return profile as User;
+  };
+
   useEffect(() => {
     let cancelled = false;
 
-    const loadStoredUser = async () => {
+    // Sessão antiga (antes do login seguro) não vale mais.
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem("neuro-integrar-credentials");
+    } catch {
+      // ignore
+    }
+
+    const restore = async () => {
       try {
-        const storedUser = localStorage.getItem(STORAGE_KEY);
-        if (!storedUser) return;
-
-        const parsedUser = JSON.parse(storedUser) as Partial<User>;
-        if (!parsedUser?.id) {
-          localStorage.removeItem(STORAGE_KEY);
+        const { data } = await supabase.auth.getSession();
+        const sessionUser = data.session?.user;
+        if (!sessionUser) {
+          if (!cancelled) setUser(null);
           return;
         }
-
-        const { data: freshUser, error } = await supabase
-          .from("users")
-          .select("*")
-          .eq("id", parsedUser.id)
-          .single();
-
+        const profile = await loadProfile(sessionUser.id);
         if (cancelled) return;
-
-        if (error || !freshUser) {
-          localStorage.removeItem(STORAGE_KEY);
+        if (!profile || profile.is_active === false) {
+          await supabase.auth.signOut();
           setUser(null);
+          if (profile?.is_active === false) toast.error("Usuário inativo. Entre com uma conta ativa.");
           return;
         }
-
-        if (freshUser.is_active === false) {
-          localStorage.removeItem(STORAGE_KEY);
-          setUser(null);
-          toast.error("Usuário inativo. Entre com uma conta ativa.");
-          return;
-        }
-
-        const userSession: User = { ...freshUser };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(userSession));
-        setUser(userSession);
+        setUser(profile);
       } catch (error) {
         console.error("Erro ao carregar usuário:", error);
-        localStorage.removeItem(STORAGE_KEY);
-        setUser(null);
+        if (!cancelled) setUser(null);
       } finally {
         if (!cancelled) setIsLoading(false);
       }
     };
 
-    loadStoredUser();
+    restore();
+
+    const { data: listener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT" && !cancelled) setUser(null);
+    });
 
     return () => {
       cancelled = true;
+      listener.subscription.unsubscribe();
     };
   }, []);
 
@@ -97,32 +105,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsLoading(true);
 
       const normalizedEmail = email.trim().toLowerCase();
-      const { data: userData, error } = await supabase
-        .from("users")
-        .select("*")
-        .eq("email", normalizedEmail)
-        .single();
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
 
-      if (error || !userData) {
-        toast.error("E-mail não encontrado");
+      if (error || !data.user) {
+        toast.error("E-mail ou senha incorretos");
         return false;
       }
 
-      if (userData.is_active === false) {
+      const profile = await loadProfile(data.user.id);
+      if (!profile) {
+        await supabase.auth.signOut();
+        toast.error("Usuário não encontrado");
+        return false;
+      }
+
+      if (profile.is_active === false) {
+        await supabase.auth.signOut();
         toast.error("Usuário inativo");
         return false;
       }
 
-      if (!userData.password || userData.password !== password) {
-        toast.error("Senha incorreta");
-        return false;
-      }
-
-      const userSession: User = { ...userData };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(userSession));
-      setUser(userSession);
-
-      toast.success(`Bem-vindo, ${userData.name}!`);
+      setUser(profile);
+      toast.success(`Bem-vindo, ${profile.name}!`);
       router.push("/");
       return true;
     } catch (error) {
@@ -134,37 +141,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // "Entrar como" outro usuário: só administrador, conferido no servidor.
   const loginAsUser = async (userId: string): Promise<boolean> => {
     try {
       setIsLoading(true);
 
-      const { data: userData, error } = await supabase
-        .from("users")
-        .select("*")
-        .eq("id", userId)
-        .single();
+      const { token_hash } = await authJson<{ token_hash: string }>("/api/auth/impersonate", {
+        method: "POST",
+        body: JSON.stringify({ userId }),
+      });
 
-      if (error || !userData) {
+      const { data, error } = await supabase.auth.verifyOtp({ token_hash, type: "magiclink" });
+      if (error || !data.user) {
+        toast.error("Não foi possível entrar como este usuário");
+        return false;
+      }
+
+      const profile = await loadProfile(data.user.id);
+      if (!profile) {
+        await supabase.auth.signOut();
         toast.error("Usuário não encontrado");
         return false;
       }
 
-      if (userData.is_active === false) {
-        toast.error("Usuário inativo");
-        return false;
-      }
-
-      const userSession: User = { ...userData };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(userSession));
-      setUser(userSession);
-
-      toast.success(`Logado como ${userData.name}`);
+      setUser(profile);
+      toast.success(`Logado como ${profile.name}`);
       router.push("/");
-
       return true;
-    } catch (error) {
+    } catch (error: any) {
       console.error("Erro ao logar como usuário:", error);
-      toast.error("Erro ao tentar logar como usuário");
+      toast.error(error?.message || "Erro ao tentar logar como usuário");
       return false;
     } finally {
       setIsLoading(false);
@@ -172,7 +178,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
-    localStorage.removeItem(STORAGE_KEY);
+    await supabase.auth.signOut();
     setUser(null);
     toast.success("Logout realizado com sucesso!");
     router.push("/");

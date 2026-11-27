@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import webpush from "web-push";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { requireRequester, STAFF_ROLES } from "@/lib/serverAuth";
 
 const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY as string;
 const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY as string;
@@ -19,6 +20,8 @@ const formatDateBR = (date?: string) => {
 };
 
 export async function POST(req: Request) {
+  const auth = await requireRequester(req, STAFF_ROLES);
+  if (auth.error) return auth.error;
   try {
     const supabaseAdmin = getSupabaseAdmin();
     const body = await req.json();

@@ -23,7 +23,6 @@ type LoginFormData = z.infer<typeof loginSchema>;
 
 interface SavedCredentials {
   email: string;
-  password: string;
   rememberMe: boolean;
 }
 
@@ -89,7 +88,6 @@ export function LoginForm() {
         const credentials: SavedCredentials = JSON.parse(savedCredentials);
         if (credentials.rememberMe) {
           setValue('email', credentials.email);
-          setValue('password', credentials.password);
           setRememberMe(true);
         }
       }
@@ -98,12 +96,12 @@ export function LoginForm() {
     }
   };
 
-  const saveCredentials = (email: string, password: string, remember: boolean) => {
+  // Guarda só o e-mail. A senha nunca fica salva no aparelho.
+  const saveCredentials = (email: string, _password: string, remember: boolean) => {
     try {
       if (remember) {
         const credentials: SavedCredentials = {
           email,
-          password,
           rememberMe: true
         };
         localStorage.setItem('neuro-integrar-credentials', JSON.stringify(credentials));
@@ -147,8 +145,8 @@ export function LoginForm() {
   };
 
   const handleSaveLogin = () => {
-    if (!emailValue || !passwordValue) {
-      setError('Informe email e senha para salvar o login');
+    if (!emailValue) {
+      setError('Informe o email para salvar o login');
       return;
     }
     setError('');

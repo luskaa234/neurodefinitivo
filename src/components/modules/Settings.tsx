@@ -18,6 +18,7 @@ import { formatDateTimeBR, nowLocal } from '@/utils/date';
 import { useAuth } from '@/contexts/AuthContext';
 import { getCurrentSubscription, getPushPermission, isPushSupported, subscribeToPush, unsubscribeFromPush } from '@/lib/push';
 import { createAuditLog } from '@/lib/audit';
+import { authFetch } from "@/lib/authFetch";
 
 const cnpjSchema = z
   .string()
@@ -178,7 +179,7 @@ export function SystemSettings() {
 
   const syncRemoteSettings = async () => {
     try {
-      const res = await fetch("/api/settings/global");
+      const res = await authFetch("/api/settings/global");
       if (!res.ok) return;
       const data = await res.json();
       if (!data?.settings) return;
@@ -206,7 +207,7 @@ export function SystemSettings() {
       merged.whatsapp_number = cleanLegacyWhatsApp(merged.whatsapp_number);
       saveSettings(merged);
       if (remoteWhatsApp !== merged.whatsapp_number) {
-        await fetch("/api/settings/global", {
+        await authFetch("/api/settings/global", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ settings: merged }),
@@ -319,7 +320,7 @@ export function SystemSettings() {
 
   const handleTestPush = async () => {
     try {
-      await fetch("/api/push/send", {
+      await authFetch("/api/push/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ type: "test" }),
@@ -379,7 +380,7 @@ export function SystemSettings() {
       setSettings(newSettings);
       applySettingsToDocument(newSettings);
       window.dispatchEvent(new Event("app-settings-updated"));
-      await fetch("/api/settings/global", {
+      await authFetch("/api/settings/global", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ settings: newSettings }),
@@ -419,7 +420,7 @@ export function SystemSettings() {
     saveSettings(nextSettings);
     setSettings(nextSettings);
     window.dispatchEvent(new Event("app-settings-updated"));
-    fetch("/api/settings/global", {
+    authFetch("/api/settings/global", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ settings: nextSettings }),
@@ -575,7 +576,7 @@ export function SystemSettings() {
         setSettings(nextSettings);
         applySettingsToDocument(nextSettings);
         window.dispatchEvent(new Event("app-settings-updated"));
-        await fetch("/api/settings/global", {
+        await authFetch("/api/settings/global", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ settings: nextSettings }),

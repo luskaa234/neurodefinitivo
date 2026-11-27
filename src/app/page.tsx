@@ -27,6 +27,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { formatDateFullBR, nowLocal } from "@/utils/date";
 import { loadStoredSettings } from "@/lib/appSettings";
 import { isPushSupported, subscribeToPush } from "@/lib/push";
+import { authFetch } from "@/lib/authFetch";
 
 export default function Home() {
   const { user, isLoading } = useAuth();
@@ -64,7 +65,7 @@ export default function Home() {
 
     const syncSettings = async () => {
       try {
-        const res = await fetch("/api/settings/global");
+        const res = await authFetch("/api/settings/global");
         if (!res.ok) return;
         const data = await res.json();
         if (!data?.settings) return;

@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { requireRequester } from "@/lib/serverAuth";
 
 export async function POST(req: Request) {
+  const auth = await requireRequester(req);
+  if (auth.error) return auth.error;
   try {
     const supabaseAdmin = getSupabaseAdmin();
     const body = await req.json();
@@ -14,7 +17,7 @@ export async function POST(req: Request) {
       endpoint: subscription.endpoint,
       p256dh: subscription.keys?.p256dh ?? null,
       auth: subscription.keys?.auth ?? null,
-      user_id: body?.userId ?? null,
+      user_id: auth.requester.id,
       user_agent: body?.userAgent ?? null,
       platform: body?.platform ?? null,
       updated_at: new Date().toISOString(),
